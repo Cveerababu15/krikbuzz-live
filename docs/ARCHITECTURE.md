@@ -33,10 +33,12 @@ Rule: business logic lives only in services, so the REST API and the WebSocket s
 1. `assertRequiredConfig()` stops startup if `MONGODB_URI` or `JWT_SECRET` is missing.
 2. `connectDatabase()` connects to Atlas. If the connection fails, the process exits with code 1.
 3. `ensureDemoMatch()` creates the permanent `demo` match if it does not exist yet (idempotent).
-4. `createApp()` builds the Express app.
-5. `http.createServer(app).listen(PORT)` starts accepting requests. The WebSocket server will attach to this same `httpServer`.
-6. In the `listen` callback, if `SIMULATOR_ENABLED=true`, `simulationManager.startAutoSimulations()` is called **without being awaited**. Simulator ticks run on timers, so they can never delay HTTP startup.
-7. SIGTERM/SIGINT handlers close the HTTP server, then call the manager's `shutdown()` (no new loops can start from then on; each running loop finishes its current save and releases its lease), then close the database connection.
+4. `createApp()` builds the Express app, and `http.createServer(app)` the HTTP server.
+5. **Delivery listeners are registered before anything can bowl a ball:** `attachWebSocketServer(httpServer, { deliveryEvents })` (upgrade handler on `/ws`, heartbeat, the `"websocket"` broadcast listener), then `startPredictionSettlement(deliveryEvents)` (the `"predictions"` listener). The singleton simulation manager already publishes to `deliveryEvents`, but nothing simulates yet.
+6. Shutdown handlers are registered, then `httpServer.listen(PORT)` starts accepting requests.
+7. In the `listen` callback, `runStartupTasks()` runs **without being awaited**: first `reconcilePendingPredictions()` settles predictions whose settlement was missed, then (if `SIMULATOR_ENABLED=true`) `simulationManager.startAutoSimulations()`. A failed reconciliation is logged and retried in the background (3 times, 10 s apart) and never stops the simulation from starting.
+
+**Shutdown** (SIGTERM/SIGINT, once): close the HTTP server → `webSocketServer.close()` (every client gets `1001`; stragglers are cut off after 1 s) → cancel reconciliation retries → `simulationManager.shutdown()` (no new loops; each running loop finishes its current save and releases its lease) → `deliveryEvents.drain(5000)` (lets a running settlement finish) → close the database connection.
 
 The server only accepts traffic after the database is reachable, because nearly every feature (scores, ball sequence, replay) depends on stored data.
 
@@ -58,13 +60,18 @@ Any code can `throw new ApiError(status, message)`. Express 5 automatically forw
 | Public `publicId` (e.g. `demo`) separate from `_id` | Routes and WebSocket messages use a readable, permanent ID; Ball documents keep a stable ObjectId reference |
 | ES modules (`"type": "module"`) | Same `import` syntax as the React frontend |
 | Allowlist serializers for API responses | Only listed fields are sent, so `_id`, `__v`, the Ball's internal `match` reference and any future model field cannot leak |
-| Match endpoints are public | Fans can follow a match without logging in. They only read data; writes (predictions, chat) will require a token. |
+| Match endpoints are public | Fans can follow a match (REST, WebSocket, leaderboard) without logging in. Writes require a token: predictions need a fan token. |
 | Ball history has no limit | The contract asks for every ball after `since`. Trade-off: the response grows with the demo's history (see Module 4 below). |
 | Demo match created at startup | `GET /api/matches/demo/balls` works on a fresh database, before the simulator exists |
 | Simulator saves balls only through `recordDelivery` | One code path for every delivery: the same validation, transaction and scoring as Module 3 |
 | `setTimeout` chain, not `setInterval` | The next tick is scheduled only after the current one has finished, so two saves can never overlap |
 | Fenced lease checked inside the delivery transaction | A process that has lost the lease cannot commit, even after a long retry (see below) |
 | `SIMULATOR_ENABLED` controls only the automatic start | Local development does not write demo balls by default; the admin endpoint stays available |
+| Committed deliveries go through `deliveryEvents`, not straight to sockets | The simulator knows nothing about WebSocket clients; broadcast and prediction settlement are independent listeners |
+| Each listener runs in its own promise chain | A throwing or rejecting listener is logged; it cannot stop other listeners, cause an unhandled rejection or affect a commit |
+| WebSocket: subscribe first, then replay from MongoDB | No ball committed during the replay can be missed; seq numbers remove duplicates (see Module 6) |
+| Over gates for predictions | Strict locking (a prediction can never commit after the first ball of its over) without making predictions contend with every ball (see Module 7) |
+| Settlement is idempotent and reconciled at startup | A missed settlement (crash, last over of a match) is caught up without double scoring |
 
 ## Match data consistency (Module 3)
 
@@ -142,3 +149,71 @@ The `simulatorleases` collection has one document per simulated match: `{ _id: p
 - **Crash:** the lease expires 15 s after the last committed ball; a standby process then takes over with a higher token. A transaction in progress at the crash is aborted by MongoDB and never commits.
 - **Connection lost during a delivery transaction (known limitation):** data stays consistent (a transaction commits whole or not at all, and the fence still applies), but recording can stall. In local testing, closing the client while a delivery transaction was open left that transaction open on the server, still holding write locks on the match and lease documents. Every following delivery hit a write conflict and was retried until MongoDB removed the abandoned transaction: about 89 s in the slowest observed run. MongoDB aborts transactions older than `transactionLifetimeLimitSeconds` (60 s by default) in a periodic background check, so the delay depends on server settings and timing and has no guaranteed bound. During a stall no ball is saved, writes to the locked lease document wait as well, and a graceful `stop()` waits for the stuck tick (if the platform kills the process first, the lease simply expires). The automated tests simulate database failures deterministically and do not cover this case; see TESTING.md.
 - **Local admin:** with the shared Atlas database, `POST /api/matches/demo/simulate` on a laptop starts a local loop. If production holds a valid lease, the local loop only waits. If production is **not** holding it (asleep, stopped or crashed for more than 15 s), the local process **can acquire the expired lease and record demo balls into the shared database** until it stops. Avoid calling the simulate endpoint locally against production data.
+
+## Native WebSocket and live broadcasting (Module 6)
+
+```
+matchSimulator ─ recordDelivery() commits ─▶ onDelivery(result)
+                                                │
+                                  deliveryEvents.publishDelivery(result)   one promise chain per listener
+                                     ├──▶ "websocket"   ─▶ subscribers of that match ─▶ { type: "ball", ... }
+                                     └──▶ "predictions" ─▶ settlePendingPredictions (Module 7)
+```
+
+- `/ws?matchId=<id>&since=<seq>` shares the HTTP server's port (`noServer` + the `upgrade` event). Invalid requests are closed with `4400` / `4404` after an error message.
+- Each client is a `matchSubscription` with a `lastSentSeq`. It is **registered before** the history is read from MongoDB (pages of 500), so balls committed meanwhile are buffered (at most 1,000). Once the database has nothing newer, the buffer is flushed in one synchronous step and the client is live. A ball is only sent when its seq is `lastSentSeq + 1`: duplicates are dropped and a gap sends the client back to MongoDB.
+- Why this is enough: balls are published only after their commit, and seq numbers have no gaps in MongoDB (deliveries for one match conflict on the `$inc lastSeq`), so every ball is in the history read or in the buffer.
+- Slow clients (more than 1 MB unsent) are disconnected; a 30 s ping/pong removes dead clients; shutdown sends `1001`. Clients reconnect with `since=<last seq>`.
+- **Limitation:** events stay inside the process that commits them (the lease holder). That is every client with one Render instance; during an overlapping deploy, clients of the new instance wait for the lease takeover (≤ about 15 s) and then catch up from MongoDB. Several instances would need a MongoDB change stream.
+
+Details: [WEBSOCKET_FLOW.md](WEBSOCKET_FLOW.md).
+
+## Predictions and leaderboard (Module 7)
+
+```
+POST /api/matches/:id/predictions ─ requireAuth ─ requireFan ─ submitPrediction ─ createPrediction (transaction)
+GET  /api/matches/:id/leaderboard ─ getMatchLeaderboard ─ getLeaderboard (aggregation on predictions)
+delivery event (over or innings completed) ─▶ settlePendingPredictions
+startup ─▶ reconcilePendingPredictions ─▶ settlePendingPredictions for every match with pending predictions
+```
+
+### Over rules, from the scoring engine
+- `Ball.over` is 0-based. A wide or no-ball carries the number of the over it is bowled in (it takes the next legal ball's slot), so **the first delivery of an over can be a wide**, and it closes predictions for that over.
+- An over is complete after its sixth legal ball (`overCompleted`), or when the innings ends during it (`inningsCompleted`). Its runs are the sum of `totalRuns` of all its deliveries, extras included.
+- Predictions are open for any not-yet-started over of the **current** innings while the match is live, so fans can predict over N+1 while over N is being bowled (the gap between overs is a single 2.5 s tick).
+
+### Strict locking with over gates
+An **over gate** is one small document per `(match, cycle, innings, over)` (`overgates`, status `open` / `started` / `closed`). A prediction and the first delivery of its over both write it inside their transactions:
+
+```
+createPrediction (one transaction)                recordDelivery (existing transaction, additions only)
+ 1. read match: live? current innings? over ok?    fence → $inc lastSeq (unchanged)
+ 2. last ball at or past the over? → 409           if ballInOver === 1 (first legal-ball slot):
+ 3. gate exists and not "open"? → 409                  gate → "started", startedAtSeq kept from the first
+ 4. insert prediction (duplicate → 409)            Ball.create, scoreboard (unchanged)
+ 5. upsert gate, $inc predictions  ◀── conflict    if the innings ended before its last over:
+ 6. commit                                              remaining gates → "closed" (one bulkWrite)
+```
+
+MongoDB never lets two transactions both write the same document when they overlap, so one gets a write conflict and is retried from the start:
+- the first delivery committed first → the retried prediction sees `started` (or the ball) → **409**;
+- the prediction wrote the gate first → the delivery waits and retries → the prediction really was first → **accepted**.
+
+The delivery **upserts** the gate: if it only updated existing gates, a prediction creating the gate at the same moment would be invisible to it and both could commit. An innings that ends early closes every remaining gate, and gates are keyed by cycle, so a prediction for an over that will never be bowled, or from a finished cycle, also conflicts and gets 409. Two transactions creating the same gate at once collide on its unique index; MongoDB 7.0.14 reported this as a write conflict in the tests, and a gate duplicate-key error (told apart from a duplicate prediction by its key) would retry the whole transaction (up to 3 times). Duplicate predictions are still stopped by the unique index `{ match, cycle, innings, over, user }` (409), before the gate is touched.
+
+**Contention:** a delivery writes a gate only in an over's first legal-ball slot (about 1 in 6 balls) or at an early innings end; predictions for different overs never meet; predictions never write the match. The previous design (every prediction wrote the match, which every delivery writes) delayed balls under a burst. Same harness, 50 simultaneous predictions, simulator interval 20 ms, 10 runs each:
+
+| Design | Workload A: largest gap min / median / max | A accepted | Workload B: largest gap min / median / max | B accepted |
+|---|---|---|---|---|
+| Previous: prediction writes the match (`predictionVersion`) | 427 / 729 / 1,903 ms | 36–48 of 50 | 250 / 410 / 759 ms | 2–26 of 50 |
+| **Over gate (current)** | **231 / 306 / 452 ms** | **50 of 50** | **200 / 291 / 879 ms** | 1–6 of 50 |
+
+Workload A spreads the fans over ten future overs; workload B sends every fan's prediction for the next over just before it starts, the worst case for a gate. Workload A now matches the cost of serving 50 requests without any lock. Workload B's worst run (879 ms) is the one in which several predictions were still in flight when the over started: the first delivery waited for them, once. These are in-memory figures, not Atlas.
+
+### Settlement and reconciliation
+- `settlePendingPredictions(match)` groups the match's pending predictions by `(cycle, innings, over)` and settles each over that can no longer change (earlier cycle, completed match, finished innings, a later delivery exists, or its sixth legal ball was bowled). An over cut short by the end of the innings is scored on its runs; an over never bowled is `void` (0 points). Overs in progress or in the future stay pending.
+- Updates match `status: "pending"` only, so repeated or concurrent settlement is harmless.
+- Triggers: the `"predictions"` delivery listener (after over and innings completions), and `reconcilePendingPredictions()` at startup, before automatic simulation starts. Reconciliation catches settlements missed by a crash or shutdown, including the last over of a match, after which no other event would come.
+
+### Scoring and leaderboard
+Exact bucket 10, neighbouring bucket 3, `0-5` against `11+` 0 (`predictionScoring.js`, pure). The leaderboard aggregates stored points of settled predictions; equal points share a rank, more exact predictions then name order a tie. No caching: predictions are few and the query uses `{ match, status }`.

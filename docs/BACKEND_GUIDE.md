@@ -68,7 +68,7 @@ An `Error` subclass with `statusCode` and optional `details`. Throw it from any 
 `createApp({ clientOrigins })` adds middleware in this order: CORS, then JSON body parser (100 kb limit), then routers, then the 404 handler, then the error handler. Order matters: the error handler must be registered last.
 
 ### `src/server.js`
-The entry point: validate config, connect to the database, create the `demo` match if it does not exist (`ensureDemoMatch`), build the app, create the `http.Server`, listen, and handle shutdown signals.
+The entry point: validate config, connect to the database, create the `demo` match if it does not exist (`ensureDemoMatch`), build the app, create the `http.Server`, attach the WebSocket server and the prediction settlement listener, register shutdown handlers, listen, then run the startup tasks (reconcile pending predictions, then automatic simulation). See ARCHITECTURE.md for the exact order.
 
 ## Adding a feature module
 
@@ -239,7 +239,7 @@ Errors are thrown, not caught: Express 5 forwards them to `errorHandler`, which 
 | `src/simulator/strikeState.js` | Pure. `completedRuns(ball)`, `applyBallToStrikeState(state, ball)`, `rebuildStrikeState(balls)` |
 | `src/simulator/players.js` | Fictional 11-player squads for the two demo teams (generic names for other teams) and the five-bowler rotation |
 | `src/simulator/matchSimulator.js` | One loop for one match: `createMatchSimulator({ publicId, ownerId, intervalMs, loop, random, onDelivery, logger })` → `{ start, stop, tick, isRunning }` |
-| `src/simulator/simulationManager.js` | One loop per match per process: `startSimulation`, `startAutoSimulations`, `stopAllSimulations` (stops every loop; the manager stays usable), `shutdown` (permanent: blocks new loops, then stops all), `isSimulating`. Exports the server's instance, `simulationManager`. |
+| `src/simulator/simulationManager.js` | One loop per match per process: `startSimulation`, `startAutoSimulations`, `stopAllSimulations` (stops every loop; the manager stays usable), `shutdown` (permanent: blocks new loops, then stops all), `isSimulating`. Exports the server's instance, `simulationManager`, which publishes every committed delivery to `deliveryEvents` (Module 6). |
 | `src/models/SimulatorLease.js` | `{ _id: publicId, ownerId, token, expiresAt }` |
 | `src/services/simulatorLeaseService.js` | `acquireLease`, `releaseLease` (conditional on owner and token), `assertLeaseInTransaction`, `LeaseLostError`, `createOwnerId` |
 
@@ -288,3 +288,68 @@ Odd completed runs swap strike; a legal ball that completes an over swaps again.
 
 - `SIMULATOR_ENABLED=true` → `demo` (and any match a restart left live) starts automatically after the server is listening.
 - `POST /api/matches/:id/simulate` (admin) works whatever the setting. A local admin using the shared Atlas database can acquire an **expired** lease (production asleep, stopped or crashed) and record demo balls there; while production holds a valid lease, the local loop only waits.
+
+## WebSocket and live broadcasting (Module 6)
+
+### Files
+
+| File | Responsibility |
+|---|---|
+| `src/events/deliveryEvents.js` | `createDeliveryEvents({ logger })` → `{ onDelivery(name, listener), publishDelivery(result), drain(timeoutMs) }`, plus the server's instance `deliveryEvents`. Builds `{ matchId, matchObjectId, ball, overCompleted, inningsCompleted, matchCompleted }` and runs each listener in its own promise chain. |
+| `src/websocket/webSocketServer.js` | `attachWebSocketServer(httpServer, { deliveryEvents, heartbeatIntervalMs, subscriptionOptions, logger })` → `{ close(timeoutMs), subscriberCount(matchId) }`. Upgrades on `/ws`, validation and close codes, the subscribers of each match, the `"websocket"` broadcast listener, heartbeat. |
+| `src/websocket/matchSubscription.js` | `createMatchSubscription({ socket, match, since, ... })` → `{ start, onLiveBall, close }`: catch up from MongoDB in pages, buffer, go live, drop duplicates, fill gaps, disconnect slow clients |
+
+Changes to existing files: `matchService.getBallsAfter(match, since, limit)`; `matchValidators.validateSubscriptionQuery(searchParams)`; the singleton manager in `simulationManager.js` gets `onDelivery: deliveryEvents.publishDelivery`; `ws` added to `package.json`.
+
+### One connection
+
+1. `upgrade` on `/ws` → `handleUpgrade`; any other path gets HTTP 404.
+2. `validateSubscriptionQuery` (matchId once and valid; since digits only, once) → 4400 on failure.
+3. `findMatchByPublicId` → 4404. `since > match.lastSeq` → 4400.
+4. Create the subscription and **register it for live balls**, then `start()`: read pages of 500 from `getBallsAfter`, send each ball whose seq is `lastSentSeq + 1`, wait until the page has been written to the network, repeat until a page is short.
+5. Flush the buffer synchronously and go live. From then on `broadcast` calls `onLiveBall` for every new committed ball of that match.
+
+Limits (defaults, overridable in tests through `subscriptionOptions`): page 500 balls, buffer 1,000 balls, 1 MB unsent per client; heartbeat 30 s.
+
+## Predictions and leaderboard (Module 7)
+
+### Files
+
+| File | Responsibility |
+|---|---|
+| `src/models/Prediction.js` | Schema, unique `{ match, cycle, innings, over, user }`, `{ match, status }` |
+| `src/services/predictionScoring.js` | Pure: `PREDICTION_BUCKETS`, `POINTS`, `bucketForRuns(runs)`, `pointsFor(predicted, actual)` |
+| `src/services/predictionService.js` | `createPrediction` (locking transaction), `settlePendingPredictions(matchObjectId)`, `reconcilePendingPredictions({ logger })`, `startPredictionSettlement(deliveryEvents)`, `getLeaderboard(publicId, limit)` |
+| `src/validators/predictionValidators.js` | `validatePredictionBody` (innings, over, bucket; everything else dropped), `validateLeaderboardQuery` (limit 1–100, default 50) |
+| `src/serializers/predictionSerializers.js` | `toPredictionResponse`, `toLeaderboardEntry` (name only, never email) |
+| `src/controllers/predictionController.js` | `submitPrediction`, `getMatchLeaderboard` |
+| `src/startupTasks.js` | `runStartupTasks({ reconcile, startSimulation, logger, retryAttempts, retryDelayMs })` → `{ done, cancel }` |
+| `src/models/OverGate.js` | One gate per `(match, cycle, innings, over)`: `status` (`open` / `started` / `closed`), `predictions`, `startedAtSeq`; unique key and 24 h TTL |
+| `src/services/overGateService.js` | `assertOverOpen`, `registerPrediction` (prediction side); `markOverStarted`, `closeRemainingOvers` (delivery side); `isGateDuplicateKey`, `retryOnGateConflict` |
+
+Changes to existing files: `recordDelivery` writes over gates (first legal-ball slot of an over; early innings end) and retries on a gate duplicate key; a `{ match, cycle, innings, over }` index on `Ball`; `requireFan` in `authMiddleware.js` (new export; the existing middleware is unchanged); two routes in `matchRoutes.js`; `server.js` wiring.
+
+### Creating a prediction (`createPrediction`)
+
+One transaction:
+1. `findMatchByPublicId` (404) → must be `live` (409) → `over < oversPerInnings` (400) → `innings === currentInnings` (409).
+2. Read the last ball (`seq = lastSeq`). The over has started if that ball is in the same cycle and in a later innings, or in the same innings with `over >=` the target → 409 "Predictions for this over are closed".
+3. `assertOverOpen`: a gate that exists and is not `open` → 409.
+4. `Prediction.create(...)`. A duplicate → `11000` on the prediction index → 409 (not retried).
+5. `registerPrediction`: upsert the gate with `$inc: { predictions: 1 }`, the shared write that makes the over's first delivery conflict with this transaction.
+
+Throwing an `ApiError` inside the transaction aborts it without a retry; a write conflict is retried by `mongoose.connection.transaction()` from step 1; a duplicate key on the **gate's** index (two transactions creating the same gate) retries the whole transaction up to 3 times (`retryOnGateConflict`).
+
+### Over gates in `recordDelivery`
+
+- Right after `reserveNextSeq`: if the delivery's position is `ballInOver === 1`, `markOverStarted` upserts the gate with an update pipeline: `status: "started"` and `startedAtSeq: $ifNull(startedAtSeq, seq)`, so an open gate gets the first delivery's seq and later slot-1 deliveries (extras before the first legal ball, then the first legal ball) keep it.
+- After the scoreboard update: if `inningsCompleted`, `closeRemainingOvers` upserts `status: "closed"` for overs `ball.over + 1` to `oversPerInnings - 1` in one `bulkWrite` (nothing when the innings used all its overs).
+- The whole transaction is wrapped in `retryOnGateConflict`, so a gate duplicate key never fails a simulator tick.
+
+### Settling (`settlePendingPredictions`)
+
+Read the match and its last ball, group pending predictions by `(cycle, innings, over)`, and for each over that can no longer change: sum its balls' `totalRuns`, then `void` (no balls) or `scored` per bucket, always filtering on `status: "pending"`. Called by the `"predictions"` delivery listener after `overCompleted || inningsCompleted`, and by `reconcilePendingPredictions` at startup.
+
+### Startup tasks
+
+`runStartupTasks` runs in the `listen` callback: reconciliation first, then `startAutomaticSimulation`. If reconciliation throws or any match fails, it is logged, retried up to 3 times 10 s apart (`unref`'d timer), and the simulation still starts. `cancel()` (called at shutdown) stops retries and, if reconciliation is still running, stops the simulation from starting.

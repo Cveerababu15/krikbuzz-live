@@ -2,6 +2,7 @@ import { DEMO_MATCH_PUBLIC_ID } from '../models/Match.js';
 import { listLiveMatchIds } from '../services/matchService.js';
 import { createOwnerId } from '../services/simulatorLeaseService.js';
 import { createMatchSimulator } from './matchSimulator.js';
+import { deliveryEvents } from '../events/deliveryEvents.js';
 
 // Keeps at most one simulator loop per match in this process. Across processes
 // the lease decides which loop may actually commit deliveries.
@@ -72,5 +73,6 @@ export function createSimulationManager({ ownerId = createOwnerId(), ...simulato
   };
 }
 
-// The manager used by the server and the simulate endpoint.
-export const simulationManager = createSimulationManager();
+// The manager used by the server and the simulate endpoint. Every committed
+// delivery goes to the delivery events, never straight to WebSocket clients.
+export const simulationManager = createSimulationManager({ onDelivery: deliveryEvents.publishDelivery });
