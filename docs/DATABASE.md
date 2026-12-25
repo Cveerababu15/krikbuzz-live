@@ -138,4 +138,17 @@ If any step fails, all three are undone, including the `lastSeq` increase, so se
 
 The demo is one permanent Match with `publicId: "demo"`. When a playthrough ends, `startMatch('demo')` increases `cycle`, resets the innings, and **keeps `lastSeq`**. Cycle 1 might use seq 1–812 and cycle 2 then starts at 813. A client resuming with `since` therefore always gets the next balls in order, even across a restart. Every ball records its `cycle`, so queries for one playthrough filter on `{ match, cycle }`.
 
+### Queries used by the match endpoints (Module 4)
+
+| Endpoint | Query | Index |
+|---|---|---|
+| `GET /api/matches` | `Match.find().sort({ createdAt: -1 }).limit(100)`, then ordered by status in code | none needed for a small collection |
+| `GET /api/matches/:id/balls` | `Match.findOne({ publicId })`, then `Ball.find({ match, seq: { $gt: since } }).sort({ seq: 1 })` | `publicId_1`, then `match_1_seq_1` (filter and sort) |
+
+Both use `.lean()` (plain objects, no Mongoose documents) because they only read.
+
+### Database name
+
+`MONGODB_URI` decides the database. A URI with no database path (`...mongodb.net/?retryWrites=...`) uses MongoDB's default database, `test`. To use a named database, put it in the path, e.g. `...mongodb.net/krikbuzz?retryWrites=...`.
+
 Collections for predictions and chat messages will be added with their modules.

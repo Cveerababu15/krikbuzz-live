@@ -26,6 +26,12 @@ function translateError(error) {
     return { statusCode: error.statusCode, message: error.message, details: error.details };
   }
 
+  // Express's router raises this, with status 400, when a path parameter is
+  // not valid percent-encoding (for example /api/matches/%E0%A4%A/balls).
+  if (error instanceof URIError && error.status === 400) {
+    return { statusCode: 400, message: 'Invalid URL encoding' };
+  }
+
   if (error.type === 'entity.parse.failed') {
     return { statusCode: 400, message: 'Request body is not valid JSON' };
   }

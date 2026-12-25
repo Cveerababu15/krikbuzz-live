@@ -2,11 +2,14 @@ import http from 'node:http';
 import { config, assertRequiredConfig } from './config/env.js';
 import { connectDatabase, disconnectDatabase } from './config/database.js';
 import { createApp } from './app.js';
+import { ensureDemoMatch } from './services/matchService.js';
 
 // Traffic is only accepted once the database is reachable.
 async function startServer() {
   assertRequiredConfig();
   await connectDatabase(config.mongodbUri);
+  // Idempotent: creates the permanent "demo" match only if it does not exist yet.
+  await ensureDemoMatch();
 
   const app = createApp({ clientOrigins: config.clientOrigins });
 

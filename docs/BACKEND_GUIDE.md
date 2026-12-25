@@ -52,6 +52,7 @@ An `Error` subclass with `statusCode` and optional `details`. Throw it from any 
 |---|---|
 | `ApiError` | its own `statusCode` |
 | invalid JSON body | 400 |
+| malformed percent-encoding in a path parameter (`URIError` from the router) | 400 `Invalid URL encoding` |
 | body over 100 kb | 413 |
 | Mongoose `ValidationError` | 400 with `details` |
 | Mongoose `CastError` (bad ObjectId) | 400 |
@@ -66,7 +67,7 @@ An `Error` subclass with `statusCode` and optional `details`. Throw it from any 
 `createApp({ clientOrigins })` adds middleware in this order: CORS, then JSON body parser (100 kb limit), then routers, then the 404 handler, then the error handler. Order matters: the error handler must be registered last.
 
 ### `src/server.js`
-The entry point: validate config, connect to the database, build the app, create the `http.Server`, listen, and handle shutdown signals.
+The entry point: validate config, connect to the database, create the `demo` match if it does not exist (`ensureDemoMatch`), build the app, create the `http.Server`, listen, and handle shutdown signals.
 
 ## Adding a feature module
 
@@ -179,3 +180,50 @@ These rules mean that `runs = sum of batterRuns + wides + noBalls + byes + legBy
 
 - Transaction callbacks can run more than once (MongoDB retries them after a write conflict). WebSocket broadcasts, Gemini calls and any other side effects must happen **after** the returned promise resolves, never inside the transaction.
 - Use the returned `ball` and `match`, which reflect the committed data.
+
+## Match REST APIs (Module 4)
+
+Two public, read-only endpoints. Full request and response examples are in `API_DOCUMENTATION.md`.
+
+### Files
+
+| File | Layer | Responsibility |
+|---|---|---|
+| `src/routes/matchRoutes.js` | Route | `GET /` → `getMatches`, `GET /:id/balls` → `getMatchBalls`. Mounted at `/api/matches` in `app.js`. No auth middleware. |
+| `src/controllers/matchController.js` | Controller | Validates the query, calls the service, sends `{ matches }` or `{ balls }` with status 200 |
+| `src/validators/matchValidators.js` | Validation | `validateBallHistoryQuery(query)` → `{ since }`. Omitted gives 0; anything but a single string of digits that is a safe integer (at most `Number.MAX_SAFE_INTEGER`) gives 400, before any database query runs. |
+| `src/services/matchService.js` | Service | Adds `listMatches()` and `getBallsSince(publicId, since)` |
+| `src/serializers/matchSerializers.js` | Serializer | `toMatchResponse(match)` and `toBallResponse(ball, matchId)`: explicit allowlists of the fields sent to clients |
+
+### Request flow
+
+```
+GET /api/matches
+  matchRouter → getMatches
+    → listMatches()
+        Match.find().sort({ createdAt: -1 }).limit(100).lean()
+        stable sort by status: live, scheduled, completed
+        map(toMatchResponse)
+  ← 200 { matches: [...] }
+
+GET /api/matches/:id/balls?since=N
+  matchRouter → getMatchBalls
+    → validateBallHistoryQuery(req.query)       400 if since is invalid
+    → getBallsSince(req.params.id, since)
+        findMatchByPublicId(id)                  404 if unknown (Module 3 function, reused)
+        Ball.find({ match: match._id, seq: { $gt: since } }).sort({ seq: 1 }).lean()
+        map(toBallResponse(ball, match.publicId))
+  ← 200 { balls: [...] }
+```
+
+Errors are thrown, not caught: Express 5 forwards them to `errorHandler`, which returns 400/404 for `ApiError` and 500 `Internal server error` for anything else, such as a lost database connection.
+
+### Serializers
+
+- `toMatchResponse` sends `id` (the `publicId`), the teams, status, cycle, innings and `lastSeq`. It adds values calculated by the scoring engine: `overs` (`formatOvers`), `runRate` (`calculateRunRate`), `target` (`calculateTarget`, once innings 2 exists) and `requiredRunRate` (`calculateRequiredRunRate`, only while innings 2 is live).
+- `toBallResponse` sends the ball fields plus `matchId`. The internal `match` ObjectId, `_id` and `__v` are never sent. The WebSocket module will reuse it, so a replayed ball and a live ball have the same shape.
+- Not sent for matches: `_id`, `__v`, `publicId` (sent as `id`), `createdAt` and `updatedAt`.
+
+### Demo match at startup
+
+`server.js` calls `ensureDemoMatch()` right after `connectDatabase()`. It is an upsert with `$setOnInsert`, so it creates `demo` (Mumbai Mavericks vs Chennai Chargers, 20 overs, `scheduled`) only if it is missing and never changes an existing one. Running it on every restart is safe.
