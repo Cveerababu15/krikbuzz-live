@@ -5,6 +5,7 @@ import { Ball } from '../models/Ball.js';
 import { ApiError } from '../utils/ApiError.js';
 import { validateDelivery } from '../validators/deliveryValidators.js';
 import { toMatchResponse, toBallResponse } from '../serializers/matchSerializers.js';
+import { assertLeaseInTransaction } from './simulatorLeaseService.js';
 import {
   createInningsState,
   applyDelivery,
@@ -68,6 +69,24 @@ export async function listMatches() {
   return matches.map(toMatchResponse);
 }
 
+// Public IDs of live matches, so simulations can resume after a restart.
+export async function listLiveMatchIds() {
+  const matches = await Match.find({ status: 'live' }, { publicId: 1 }).lean();
+  return matches.map((match) => match.publicId);
+}
+
+// Balls of the innings now being played, oldest first. The simulator replays
+// them to work out who is on strike after it (re)acquires a match's lease.
+export async function findBallsOfCurrentInnings(publicId) {
+  const match = await findMatchByPublicId(publicId);
+  if (match.innings.length === 0) {
+    return [];
+  }
+  return Ball.find({ match: match._id, cycle: match.cycle, innings: match.currentInnings })
+    .sort({ seq: 1 })
+    .lean();
+}
+
 // Every ball after `since`, oldest first, using the { match: 1, seq: 1 } index.
 export async function getBallsSince(publicId, since) {
   const match = await findMatchByPublicId(publicId);
@@ -96,10 +115,20 @@ export async function ensureDemoMatch(settings = DEFAULT_DEMO_MATCH) {
   }
 }
 
+// With a fence (the simulator always passes one), the transaction first proves
+// that this process still holds the match's lease. If it does not, the
+// transaction aborts with LeaseLostError and nothing is written.
+async function verifyFence(publicId, fence, session) {
+  if (fence) {
+    await assertLeaseInTransaction(normalizePublicId(publicId), fence, session);
+  }
+}
+
 // Starts a scheduled match, or starts the next cycle of a completed one.
 // lastSeq is deliberately left unchanged so sequence numbers keep increasing.
-export async function startMatch(publicId) {
+export async function startMatch(publicId, { fence } = {}) {
   return runInTransaction(async (session) => {
+    await verifyFence(publicId, fence, session);
     const match = await findMatchByPublicId(publicId, session);
 
     if (match.status === 'live') {
@@ -160,10 +189,12 @@ function updateMatchAfterDelivery(match, inningsAfter) {
 // Records one delivery. The seq increment, the Ball insert and the scoreboard
 // update happen in one transaction: either all are saved or none are.
 // Everything except the delivery itself is derived from the database.
-export async function recordDelivery(publicId, deliveryInput) {
+export async function recordDelivery(publicId, deliveryInput, { fence } = {}) {
   const delivery = validateDelivery(deliveryInput);
 
   return runInTransaction(async (session) => {
+    await verifyFence(publicId, fence, session);
+
     // The $inc is the first write, so concurrent deliveries for the same match
     // conflict here; MongoDB aborts all but one and the driver retries them.
     const match = await reserveNextSeq(publicId, session);

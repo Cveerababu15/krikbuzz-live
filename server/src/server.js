@@ -3,6 +3,7 @@ import { config, assertRequiredConfig } from './config/env.js';
 import { connectDatabase, disconnectDatabase } from './config/database.js';
 import { createApp } from './app.js';
 import { ensureDemoMatch } from './services/matchService.js';
+import { simulationManager } from './simulator/simulationManager.js';
 
 // Traffic is only accepted once the database is reachable.
 async function startServer() {
@@ -19,13 +20,27 @@ async function startServer() {
 
   httpServer.listen(config.port, () => {
     console.log(`Krikbuzz Live API listening on port ${config.port} (${config.nodeEnv})`);
+    startAutomaticSimulation();
   });
 
   registerShutdownHandlers(httpServer);
 }
 
-// Render sends SIGTERM before stopping an instance. Stop accepting requests
-// first, then close the database connection.
+// Runs after the server is listening and is not awaited: simulator ticks run
+// on timers, so they can never delay HTTP startup.
+function startAutomaticSimulation() {
+  if (!config.simulatorEnabled) {
+    console.log('Automatic simulation is off (set SIMULATOR_ENABLED=true to enable it)');
+    return;
+  }
+  simulationManager
+    .startAutoSimulations()
+    .catch((error) => console.error('Could not start automatic simulation:', error.message));
+}
+
+// Render sends SIGTERM before stopping an instance. Stop accepting requests,
+// let each simulator finish its current save and release its lease, then
+// close the database connection.
 function registerShutdownHandlers(httpServer) {
   let shuttingDown = false;
 
@@ -35,6 +50,7 @@ function registerShutdownHandlers(httpServer) {
     console.log(`${signal} received, shutting down`);
 
     httpServer.close();
+    await simulationManager.shutdown();
     await disconnectDatabase();
     process.exit(0);
   }
