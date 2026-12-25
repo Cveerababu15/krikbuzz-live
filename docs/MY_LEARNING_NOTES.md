@@ -89,3 +89,89 @@ Public signup only creates fans. `npm run create-admin` reads `ADMIN_EMAIL` and 
 - `mongodb-memory-server` starts a real but temporary MongoDB just for the tests, so they never touch Atlas.
 - It is pinned to MongoDB **7.0.14** because the default 8.x binary crashes on this Windows machine.
 - Because the middleware isn't used by any real endpoint yet, the tests mount it on a tiny test-only Express app.
+
+---
+
+## Module 3: Matches, balls and the scoring engine
+
+### The big picture
+- A **Match** document is the scoreboard: teams, status, the two innings totals, and a counter called `lastSeq`.
+- A **Ball** document is one delivery. Balls are only ever added, never changed, so together they form the match's history.
+- The **scoring engine** (`scoringEngine.js`) is plain functions with no database access. Given a score and a delivery, it returns the new score. Because it doesn't touch MongoDB, it's quick to test and anything can reuse it.
+- The **match service** (`matchService.js`) connects the two: it validates the delivery, works out the new score with the engine, and saves everything.
+
+### Why there's a `publicId`
+MongoDB gives every document an `_id` like `6770a1f2c3d4e5f601234567`. The competition wants a readable, permanent match ID: `demo`. So each match has a `publicId`:
+- **Unique:** the database refuses a second `demo`.
+- **Immutable:** it can never be renamed, so clients' links and subscriptions never break.
+- **Clients only see `publicId`.** Inside the database, a Ball points to its Match by `_id` (field name `match`). Routes turn `demo` into the document with one indexed lookup: `findMatchByPublicId`.
+
+### How a delivery is scored
+| Delivery | Runs added | Counts as one of the 6 balls? | Extras counter |
+|---|---|---|---|
+| Dot, 1, 2, 3, 4, 6 | the batter's runs | yes | none |
+| Wide | 1 penalty + any runs taken | **no** (bowled again) | wides |
+| No-ball | 1 penalty + runs off the bat | **no** | noBalls (+1) |
+| Bye / leg-bye | the runs taken | yes | byes / legByes |
+| Wicket | whatever runs were completed | depends on the delivery | none |
+
+Worked examples, starting from 45/2 after 6.2 overs (38 legal balls):
+- A **four** gives 49/2 after 6.3 overs. Run rate = 49 × 6 / 39 = **7.54**.
+- A **wide** gives 46/2, still 6.2 overs, because a wide isn't a legal ball.
+- A **no-ball hit for 4** gives 50/2 (1 + 4), still 6.2 overs.
+- **2 byes** give 47/2 after 6.3 overs. The batter gets nothing, and `extras.byes` goes up by 2.
+
+**Overs** are written as `completed overs . balls`: 38 legal balls is `6.2`. **Run rate** is runs per over, `runs × 6 / legalBalls`.
+
+The server only accepts **what happened** on a delivery (`batterRuns`, `extraType`, `extraRuns`, `wicket`, names). It **calculates** everything else: `seq`, `cycle`, `innings`, `over`, `ballInOver`, `totalRuns`, `isLegal` and `scoreAfter`. A client can't fake a score.
+
+Unsupported situations are rejected or simply not modelled, and are listed in `BACKEND_GUIDE.md` (for example byes off a no-ball, free hits, penalty runs).
+
+### What `seq` is and why it matters
+Every ball gets a sequence number: 1, 2, 3, … per match. Later, a fan whose connection drops will reconnect and say "I last saw ball 41", and the server will send 42 onwards. That only works if seq numbers are **never duplicated, never skipped, and never reset**.
+
+How that's guaranteed:
+1. `lastSeq` is stored on the Match document. `$inc` increases it **atomically**, meaning MongoDB does the read-and-add as one indivisible step.
+2. A **unique index** on `{ match, seq }` is a safety net: the database refuses two balls with the same seq.
+3. Because `lastSeq` is in the database, not in memory, a server restart just carries on counting.
+
+### What a transaction is, and why we use one
+Saving a delivery touches **two documents**: the new Ball and the Match scoreboard. Without a transaction, the server could crash after saving the ball but before updating the score, leaving them out of step.
+
+A **transaction** groups writes into "all or nothing":
+```
+start transaction
+  lastSeq + 1        (Match)
+  insert the Ball
+  update the score   (Match)
+commit   ← only now does anyone see the changes
+```
+If anything fails, MongoDB **rolls back** every step, including the `lastSeq` increase. A test checks this: it forces the Ball insert to fail, then confirms that `lastSeq` and the score didn't change.
+
+**Two deliveries at the same moment:** both try to change the same Match first. MongoDB lets one finish and makes the other retry, so deliveries are applied one at a time. A test fires 25 at once and checks the seq numbers come out as exactly 1–25.
+
+**Why side effects stay outside the transaction:** a transaction can be retried, so code inside it may run twice. Sending a WebSocket message or calling Gemini twice would be wrong, so those happen only after the transaction has committed.
+
+**What transactions need:** a MongoDB *replica set*. Atlas always provides one, and the tests start a small in-memory replica set (`MongoMemoryReplSet`).
+
+### Innings and results
+- Innings 1 ends at **10 wickets** or when **all the overs** are bowled. Innings 2 starts straight away with the teams swapped.
+- Target = first-innings runs + 1.
+- If the chasing team reaches the target, they win **by wickets** (10 − wickets lost, but at least 1: a run out on the winning ball still counts as a wicket, and "won by 0 wickets" would make no sense).
+- If they're all out or run out of overs first, the team batting first wins **by runs** (the difference), unless the scores are level, which is a **tie**.
+
+### The looping demo match (cycles)
+The demo match must always be `demo` and keep playing forever. Every replay is a new **cycle**:
+- `startMatch('demo')` on a finished match increases `cycle`, resets the score, and **leaves `lastSeq` alone**.
+- So if cycle 1 used seq 1–812, cycle 2 starts at 813. A fan reconnecting with "I last saw 810" gets 811 and 812 (end of cycle 1), then 813 onwards (cycle 2), with nothing missed or repeated.
+- Every ball stores its `cycle`, so statistics for "this match" only look at the current cycle.
+
+### Likely walkthrough questions
+| Question | Short answer |
+|---|---|
+| Why not use `max(seq) + 1`? | Two requests can read the same max at the same moment and both pick the same seq |
+| Why not keep a counter in memory? | It's lost on restart and not shared if two servers run |
+| Why is `scoreAfter` stored on every ball? | Each ball can be shown, replayed or used for commentary on its own, without recalculating the whole innings |
+| Why does the Ball use the `_id` and not `"demo"`? | `_id` is the database's fixed reference. `publicId` is for people and clients, and is looked up once per request. |
+| Why `Object.hasOwn(DELIVERY_RULES, extraType)` instead of `DELIVERY_RULES[extraType]`? | Every object inherits keys like `toString`, so a plain lookup would treat `"toString"` as a delivery type and crash. `Object.hasOwn` only accepts the five real keys. |
+| What if Atlas isn't a replica set? | It always is. A standalone MongoDB would make deliveries fail clearly rather than save inconsistent data. |
