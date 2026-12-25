@@ -4,6 +4,7 @@
 
 - **Node's built-in test runner** (`node:test`) and `node:assert/strict`.
 - **Global `fetch`** for HTTP tests against the real Express app on a random port (`app.listen(0)`).
+- **Node's built-in `WebSocket`** as the client in WebSocket tests (no extra dependency). One heartbeat test uses the `ws` package's client with `autoPong: false`, because the built-in client always answers pings.
 - **mongodb-memory-server** (dev dependency) for tests that need MongoDB.
 
 Run every backend test:
@@ -28,12 +29,12 @@ The MongoDB version is pinned to **7.0.14** in `server/package.json` (`config.mo
 
 | Kind | Files | Needs MongoDB |
 |---|---|---|
-| Unit | `scoringEngine.test.js` (scoring engine and delivery validator), `deliveryGenerator.test.js`, `strikeState.test.js` | no |
-| Integration | `foundation.test.js` (HTTP app, no database), `auth.test.js`, `matchModels.test.js`, `matchService.test.js`, `matchRoutes.test.js` (HTTP app + replica set), `simulatorLease.test.js`, `matchSimulator.test.js`, `simulationManager.test.js`, `simulateRoute.test.js` | yes, except `foundation.test.js` |
+| Unit | `scoringEngine.test.js` (scoring engine and delivery validator), `deliveryGenerator.test.js`, `strikeState.test.js`, `matchSubscription.test.js` (fake socket), `predictionScoring.test.js`, `startupTasks.test.js` (fake dependencies) | no |
+| Integration | `foundation.test.js` (HTTP app, no database), `auth.test.js`, `matchModels.test.js`, `matchService.test.js`, `matchRoutes.test.js` (HTTP app + replica set), `simulatorLease.test.js`, `matchSimulator.test.js`, `simulationManager.test.js`, `simulateRoute.test.js`, `deliveryEvents.test.js`, `webSocket.test.js` (HTTP + WebSocket server), `predictions.test.js`, `settlement.test.js`, `leaderboard.test.js`, `reconciliation.test.js`, `liveFlow.test.js` (end to end) | yes, except `foundation.test.js` and most of `deliveryEvents.test.js` |
 
 ## Current coverage
 
-**Last run (2026-12-25): 182 tests, 182 passed, 0 failed (Node 22.15.0, about 45 s).** The timing-sensitive files were also run repeatedly on their own: `simulatorLease.test.js` 5 times (10/10 each); `simulationManager.test.js` and `simulateRoute.test.js` 5 times each after the `shutdown()` change (8/8 and 6/6 each); after the database-failure test was rewritten, that test alone 12 times (passed each time) and `matchSimulator.test.js` 5 times (14/14 each).
+**Last run (2026-12-26): 267 tests, 267 passed, 0 failed (Node 22.15.0, about 76 s).** Repeated runs of the Batch 1 files on their own are listed under [Batch 1 tests](#batch-1-tests-modules-6-and-7-85-tests). Earlier repeated runs (Module 5): `simulatorLease.test.js` 5 times (10/10 each); `simulationManager.test.js` and `simulateRoute.test.js` 5 times each after the `shutdown()` change (8/8 and 6/6 each); after the database-failure test was rewritten, that test alone 12 times (passed each time) and `matchSimulator.test.js` 5 times (14/14 each).
 
 The earlier version of the database-failure test was **flaky**: it closed the Mongoose client while a delivery transaction could be open, and failed 3 of 8 runs on its own. It was replaced by a deterministic test (below). The MongoDB behaviour it exposed is described under [Mid-transaction connection loss](#mid-transaction-connection-loss-observed-not-automated).
 
@@ -93,6 +94,42 @@ Simulator tests use a 20 ms interval (100 ms for the timing test), short lease t
 | `simulationManager.test.js` | 8 | Duplicate and 5 simultaneous starts → one loop; automatic start runs `demo` and resumes other live matches; **automatic start returns before the first save** (with a 500 ms save it returned in under 300 ms); stop-all stops every loop and releases every lease, and the manager can start loops again afterwards; **no new loop can start during `shutdown()`** (while it waits for a save in progress, a late `startSimulation` returns `started: false` and `startAutoSimulations` registers nothing; no new balls, no active lease; still refused after shutdown completes); a finished non-looping match can be started again; `SIMULATOR_ENABLED` is on only for exactly `"true"` |
 | `simulateRoute.test.js` | 6 | Admin → 200 `started: true` and balls appear in the history; second call → `started: false`; running `demo` (requested as `DEMO`) → `started: false`; no token / bad token → 401, fan → 403, and nothing starts; unknown → 404, malformed ID → 400; 5 simultaneous admin requests → exactly one `started: true` |
 
+### Batch 1 tests: Modules 6 and 7 (85 tests)
+
+| File | Tests | What is checked |
+|---|---|---|
+| `deliveryEvents.test.js` | 6 | Every listener gets the serialized event; **a synchronously throwing listener and a rejecting listener are logged, the other listeners still run, and there is no `unhandledRejection`**; a malformed result is logged, nothing thrown; `drain` waits for a slow listener but not past its timeout; removing a listener; with the simulator, only committed balls are published, in seq order, and a failing listener does not stop it |
+| `matchSubscription.test.js` | 7 | Paged replay after `since` as `type: "ball"` messages, then live; balls published during the replay are buffered and the overlap is dropped; a live duplicate is dropped and a live gap is filled from the database; buffer overflow → database read again, still contiguous; a slow client is disconnected; disconnect during the replay → nothing sent; a database failure is reported and the subscription closes |
+| `webSocket.test.js` | 13 | Replay after `since` in order, then live, with the ball fields of the REST API; `since` defaults to 0 and paging works; a live ball arrives well within 1 s of its commit; several clients on one match all receive it, a client on another match does not; **balls committed while the replay is still reading are neither missed nor duplicated**; a ball whose event was lost is fetched from MongoDB; **reconnecting with the last seq gives no missing or repeated balls**; 8 kinds of invalid request → `4400` with details; unknown match → `4404`; other paths refused; disconnect during the replay; **the heartbeat terminates a client that stops answering pings** while a responsive one stays; shutdown sends `1001` and refuses new connections |
+| `predictionScoring.test.js` | 3 | Bucket boundaries 5/6 and 10/11; exact 10, neighbouring 3, far 0 |
+| `predictions.test.js` | 13 | 201 stored for the logged-in fan; a user ID in the body is ignored; 401 without or with a bad token, 403 for an admin; 400 for bad bodies (all problems listed; over beyond the match); 404 unknown match, 409 not live; duplicate → 409; **10 simultaneous identical requests → one stored**; **a wide as the first delivery closes the over**, finished overs closed, future overs open; only the current innings, and innings 2 opens with its first over; completed match → 409; **locking: a prediction whose check ran before the first ball committed is retried and rejected**; **workload A** (50 fans over ten future overs while the simulator runs; largest gap under 1 s) and **workload B** (50 fans on the next over just before it starts; under 3 s), both reporting the largest gap with `t.diagnostic` |
+| `overGate.test.js` | 15 | **Prediction committed before the first delivery: the delivery waits and retries**; **first delivery committed before the prediction: retried, 409**; a gate created by a prediction after the delivery's snapshot does not fail the delivery; **a wide as the first delivery starts the over, and later slot-1 deliveries keep the first `startedAtSeq`** (an open gate gets it on its transition); deliveries that don't start an over write no gate; 20 fans on one over at once → all accepted on one gate; different future overs have separate gates; a duplicate prediction → 409 without retry or gate change; an early innings end closes the overs never reached (and their predictions become void); an innings using all its overs closes nothing; reaching the target early closes the rest of the chase; **a prediction in flight when the innings ends early → 409**; one holding its gate commits first, then becomes void; **after completion and a restart, an old-cycle prediction in flight → 409** and the new cycle has fresh gates; gate duplicate keys told apart from duplicate predictions |
+| `settlement.test.js` | 7 | Settled by the sixth legal ball (exact 10, neighbouring 3, far 0); wides and no-balls count and do not complete an over; a partly bowled over at the end of an innings is scored on its runs; an over never bowled is void; overs in progress and future overs stay pending; settling again or concurrently changes nothing; a failing settlement is logged and the broadcast continues |
+| `leaderboard.test.js` | 8 | Ranking with counts; ties share a rank (1, 2, 2, 4) ordered by name; more exact predictions first within a tie; only settled predictions count, fans without them are not listed; other matches excluded; only the name is exposed; `limit` and its validation, 404; empty list |
+| `startupTasks.test.js` | 5 | Simulation starts only after reconciliation; a failure is logged, the simulation still starts and a retry succeeds; failed matches count as a failure and retries stop at the limit; `cancel` stops retries; cancelled during reconciliation → no simulation |
+| `reconciliation.test.js` | 7 | **Missed settlement of the final over of a match**; an over never bowled because the target was reached → void; **missed innings completion** (partly bowled over scored, unbowled over void, live innings pending); earlier cycle settled on its own balls; repeated and concurrent reconciliation changes nothing; one failing match does not stop the others; **process restart**: pending predictions are settled before the restarted simulation bowls, and the leaderboard shows them |
+| `liveFlow.test.js` | 1 | End to end: two fans sign up, one follows the match over WebSocket and predicts over 1, the simulator bowls, over 1's window closes for the other fan (409), the prediction is settled from the stored balls, every committed ball reached the client once and in order, the leaderboard shows the points, and a second reconciliation changes nothing |
+
+**Mutation checks (run, then reverted byte for byte):**
+- Without the prediction's gate write, the locking tests fail: a prediction is accepted after the first ball, after an early innings end, and from an old cycle. (The earlier `predictionVersion` design passed the same check before it was replaced.)
+- Before `predictionVersion` was removed, the over-gate tests were run with it disabled, so the gate alone was shown to provide the locking.
+- The race test also distinguishes the buffer from gap repair: it waits for balls 11–15 before any later ball is bowled.
+
+**Repeated runs (2026-12-26, over-gate implementation):** `overGate`, `predictions`, `settlement`, `reconciliation`, `liveFlow`, `webSocket`, `matchService`, `matchSimulator` and `simulatorLease` 3 times each, all passing. (Earlier, with `predictionVersion`, the 50-fan test failed 2 of 9 runs against the 1 s bound; that was the reason for the redesign.)
+
+**Delivery timing under load (in-suite harness: `predictions.test.js` workloads, 50 simultaneous predictions, simulator interval 20 ms, in-memory database, 10 runs each):**
+
+| Design | Workload A: largest gap min / median / max | A accepted | Workload B: largest gap min / median / max | B accepted |
+|---|---|---|---|---|
+| Previous: prediction writes the match (`predictionVersion`) | 427 / 729 / 1,903 ms | 36–48 of 50 | 250 / 410 / 759 ms | 2–26 of 50 |
+| **Over gate (current)** | **231 / 306 / 452 ms** | **50 of 50** | **200 / 291 / 879 ms** | 1–6 of 50 |
+
+- Requirements: workload A largest gap under **1 s**; workload B under **3 s**. Both met on every over-gate run.
+- For reference, the `predictionVersion` design with its match write removed (no lock at all) gave 0.25–0.47 s for workload A, so the over gate adds no measurable delay there.
+- Workload B accepts few predictions by design: most arrive after the over has started and correctly get 409. Its worst run (879 ms) had six predictions in flight as the over started.
+- A standalone harness (one warm process, not used for the comparison) gave lower numbers for the previous design (A 144 / 320 / 651 ms, B 107 / 231 / 799 ms).
+- These are local measurements, not Atlas figures.
+
 ### `tests/auth.test.js` (21 tests)
 
 | Area | What is checked |
@@ -139,6 +176,10 @@ The middleware is tested on a small test-only Express app, because no contest en
 | Server force-killed (crash) while holding token 3 | The new process waited about 10.5 s for the lease to expire, acquired token 4, continued at seq 30, and released the lease on a graceful stop |
 | Consistency after the restarts | Seq 1–33 contiguous; every stored batter matched the strike state replayed from stored balls; the scoreboard equalled the sum of the stored balls |
 
+### `server.js` smoke test (2026-12-26, in-memory replica set, run and observed)
+
+The real entry point was started with `SIMULATOR_ENABLED=true` against a temporary in-memory replica set (not Atlas): `/api/health` 200; signup 201; a prediction for demo over 3 → 201; a WebSocket on `demo` with `since=0` received balls 1–4 in about 8 s; the leaderboard answered `{ "matchId": "demo", "leaderboard": [] }`; an unknown match closed with `4404`. The log showed the approved order: listening → "pending predictions reconciled (0 matches checked)" → "acquired lease (token 1)". Repeated after the over-gate change with the same results; the `overgates` collection then held over 0 as `started` with `startedAtSeq: 1` and the predicted over 3 as `open` with one prediction. The SIGTERM shutdown path could not be exercised (Windows terminates a child process instead of delivering the signal); its parts are covered by the WebSocket, manager, delivery-event and startup-task tests.
+
 Graceful shutdown was exercised through `stopAllSimulations()` (what the SIGTERM/SIGINT handler called at the time; it now calls `shutdown()`, which blocks new loops and then calls `stopAllSimulations()`), not by sending a signal: Windows cannot deliver SIGTERM to a background Node process.
 
 ### Mid-transaction connection loss (observed, not automated)
@@ -157,10 +198,12 @@ The automated test now simulates the failure with a write that throws inside the
 ### Not yet verified
 
 - Signing up and logging in through the real API against Atlas.
-- The real SIGTERM path on Render.
+- The real SIGTERM path on Render, including the Batch 1 shutdown steps (WebSocket `1001`, reconciliation cancel, listener drain).
+- WebSocket connections and predictions against Atlas and through Render's proxy (`wss://`).
+- Prediction and delivery timing under load on Atlas: the workload figures above are from the in-memory database.
 - How long simulation stalls on Atlas after a connection drop in the middle of a delivery transaction (see above).
 - `npm run create-admin` against Atlas. Its logic (`createOrPromoteAdmin`) is covered by the tests above.
 
 ## Planned test areas
 
-As each module is built: WebSocket `since` replay over the network with no gaps or duplicates, prediction bucket scoring (10 / 3 / 0), the chat rate limit (5 per 10 s) and the 422 moderation response.
+As each module is built: the chat rate limit (5 per 10 s) and the 422 moderation response, AI commentary and Ask the Match.

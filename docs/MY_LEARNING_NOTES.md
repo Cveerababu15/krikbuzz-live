@@ -295,3 +295,118 @@ Odd runs swap the batters, and they swap again at the end of every over. After a
 | Why not delete old demo balls? | `since` replay promises every stored ball; deleting cycles would break it. Storage is monitored instead. |
 | Does AI commentary slow down the balls? | No. The `onDelivery` hook runs after the commit and is not awaited. |
 | Does the demo run forever on Render's free tier? | No: a sleeping instance records nothing. It resumes safely on wake; uninterrupted play needs an always-on service. |
+
+## Module 6: Live balls over WebSocket
+
+### The big picture
+A fan opens `/ws?matchId=demo&since=41`. The server sends every stored ball after 41 (42, 43, …), then every new ball the moment it is saved. Each message is `{ "type": "ball", "seq": …, … }`, with the same fields as the REST ball history.
+
+### How a saved ball reaches a fan
+1. The simulator saves a ball with `recordDelivery` (one transaction).
+2. Only **after** the commit, it calls `onDelivery(result)`.
+3. That goes to `deliveryEvents.publishDelivery`, which hands the ball to two listeners: the WebSocket broadcast and the prediction settlement.
+4. The broadcast finds the fans following that match and sends it.
+
+The simulator never knows about sockets. Adding the chat or AI later just means another listener.
+
+### Why each listener runs on its own
+Node's `EventEmitter` stops at the first listener that throws, and it ignores promises, so a failing async listener becomes an "unhandled rejection". Instead, every listener gets its own `Promise.resolve().then(listener).catch(log)`. A broken settlement is logged and the broadcast still happens; the simulator was already done with its save anyway.
+
+### The replay-to-live race (the most important idea in this module)
+**Problem:** a fan connects with `since=10`. While I read balls 11–14 from MongoDB, ball 15 is saved. If I start listening for live balls only after the read, ball 15 is lost.
+
+**Fix: listen first, then read.**
+1. Register the fan for live balls. Live balls that arrive now go into a buffer.
+2. Read the history from MongoDB, page by page.
+3. When MongoDB has nothing newer, send the buffered balls that are newer than the last one sent, and switch to live, all in one step with no `await` in between, so nothing can sneak in.
+
+**Why nothing is missed:** a ball is announced only after it is committed, and seq numbers never have holes (two deliveries for one match fight over the same `$inc`, so 16 can't be saved before 15). So every ball is either in what I read (saved before) or in the buffer (saved after I registered). Sometimes it's in both.
+
+**Why nothing is sent twice:** each fan has a `lastSentSeq`. I only send a ball if its seq is exactly `lastSentSeq + 1`. Lower → already sent, drop it. Higher → something went missing, so I go back to MongoDB and fill the gap. MongoDB is the truth; the buffer is just a shortcut.
+
+### Reconnecting
+The client remembers the last seq it showed and reconnects with `since=<that seq>`. It gets exactly what it missed, then live balls.
+
+### Keeping the server healthy
+- **Long histories** are read 500 balls at a time, and the next page is read only after the previous one has been written to the network.
+- **The buffer** holds at most 1,000 balls; if it overflows I throw it away and read MongoDB again.
+- **Slow fans** (more than 1 MB waiting to be sent) are disconnected; they can reconnect with `since`.
+- **Dead connections:** every 30 s I ping everyone; anyone who didn't answer the last ping is terminated.
+- **Shutdown:** every fan gets close code `1001` ("going away") and reconnects to the new server.
+
+### Errors a client can see
+Bad `matchId` or `since` → message `{ type: "error", ... }` then close code `4400`; unknown match → `4404`. I accept the connection first and then close it, because a browser can't read the HTTP status of a refused upgrade.
+
+### Likely walkthrough questions
+| Question | Short answer |
+|---|---|
+| Why not Socket.IO? | The contract asks for native WebSocket. `ws` is small and the browser has a built-in client. |
+| Why does the WebSocket share the HTTP port? | Render exposes one port. The `ws` server listens to the HTTP server's `upgrade` event on `/ws`. |
+| How do you guarantee no missed or duplicate balls? | Register first, then replay from MongoDB; send only seq = lastSentSeq + 1; fill gaps from MongoDB |
+| How fast does a ball arrive? | Milliseconds after its commit (the test checks under 1 s) |
+| What if a fan's connection is slow? | Over 1 MB unsent → disconnected; they reconnect with `since` and lose nothing |
+| What about several servers? | Live balls are announced inside the server that saves them. With one Render instance that's everyone. Several instances would need a MongoDB change stream. |
+
+## Module 7: Predictions and leaderboard
+
+### The big picture
+A logged-in fan predicts how many runs an over will produce: `0-5`, `6-10` or `11+`. When the over ends: exact bucket 10 points, the bucket next to it 3, the far one (`0-5` vs `11+`) 0. The leaderboard adds up the points.
+
+### Overs, from the scoring engine (not "one delivery = one ball")
+- `over` is 0-based: over 5 is shown as `5.x`.
+- A wide or no-ball isn't a legal ball, but it still belongs to the over it's bowled in. So **the first delivery of an over can be a wide**, and that already closes predictions for that over.
+- An over ends after its **sixth legal ball**, or earlier if the innings ends (all out, or the target reached).
+- Runs in the over = all its deliveries' `totalRuns`, extras included.
+
+### The prediction window
+Open for any over of the current innings that hasn't started yet. That lets fans predict over 6 while over 5 is being bowled; the gap between two overs is only one 2.5 s tick.
+
+### The locking problem (most likely question)
+**Problem:** a fan sends a prediction for over 6 at the same moment the simulator saves the first ball of over 6. My code checks "has over 6 started?", sees no, and saves the prediction, but the ball is being saved at the same instant. Without care, both can be saved, and the fan has predicted an over that had already started.
+
+**Why reading isn't enough:** inside a MongoDB transaction you read from a snapshot taken at the start. Two transactions that only read each other's documents never conflict.
+
+**Fix:** make both transactions **write the same document**, an **over gate**: one small document per over. MongoDB never lets two transactions both change the same document if they overlap: one of them gets a write conflict and is retried from the start.
+- The prediction reads the gate (must be `open`), saves the prediction, then writes the gate (`$inc predictions`).
+- The **first delivery of the over** writes the same gate (`status: "started"`). A wide counts: it is the first delivery of that over.
+- If the ball was saved first, the prediction is retried, reads again, sees `started`, and gets 409 "closed".
+- If the prediction wrote the gate first, the delivery has to wait and retry until the prediction is saved. The prediction really did come before the ball.
+
+Why the delivery *upserts* the gate (creates it if missing): if it only updated gates that already exist, a prediction creating the gate at the same instant would be invisible to it, both would be saved, and the late prediction would be accepted.
+
+**Innings ending early, match ending, new cycle:** when an innings ends before its last over, the delivery also closes the gates of every over that will never be bowled. Gates belong to one cycle. So a prediction for such an over, or from a finished cycle, also collides with a gate and gets 409.
+
+**Why not just write the Match?** My first version did exactly that (`predictionVersion`): every prediction wrote the Match, which every ball writes. It was correct but slow under load: 50 predictions at once delayed a ball by up to 1.9 s in local tests. With gates, a ball only touches a gate at the start of an over, and predictions for different overs never meet. The same test now looks like having no lock at all: the largest gap went from 0.7 s (median) to 0.3 s.
+
+I tested the gate by removing the prediction's gate write: predictions were then accepted after the first ball, after the innings ended, and from an old cycle. With it back, they get 409.
+
+### Duplicates
+A unique index on `{ match, cycle, innings, over, user }`. Even if the same fan sends 10 requests at once, MongoDB stores one; the others get 409. The check is in the database, not only in my code.
+
+### Scoring an over (settlement)
+- The prediction listener runs after a ball that completes an over or an innings, and calls `settlePendingPredictions(match)`.
+- It finds the match's pending predictions, grouped by over, and settles each over that can no longer change: add up its balls' runs, then update every pending prediction for it (`scored` with points, or `void` if the over was never bowled because the innings ended).
+- Every update only touches predictions that are still `pending`, so running it twice changes nothing. That makes it safe to run from several places.
+
+### Startup reconciliation
+If the server crashes right after saving the last ball of a match, the settlement never runs, and no later over will ever trigger it. So at startup, **before** the simulator starts, `reconcilePendingPredictions()` settles everything that can be settled for every match with pending predictions. If it fails, it is logged and retried in the background, and the simulator starts anyway.
+
+### Leaderboard
+One aggregation on predictions: only settled ones, summed per fan, names looked up, sorted. Equal points share a rank (1, 2, 2, 4); more exact predictions, then name, decide the order within a tie. Only the name is sent, never the email.
+
+### Startup and shutdown order (Batch 1)
+- **Start:** database → demo match → WebSocket server and its listener → prediction listener → listen → reconcile → simulator. Listeners exist before any ball can be bowled.
+- **Stop:** stop HTTP → close WebSockets (1001) → cancel reconciliation retries → stop simulators (each finishes its save) → let running settlements finish (up to 5 s) → close the database.
+
+### Likely walkthrough questions
+| Question | Short answer |
+|---|---|
+| Can a fan predict for someone else? | No. The user always comes from the token; a user ID in the body is ignored. |
+| Can an admin predict? | No: `requireFan` returns 403. Admins run matches. |
+| What if two requests arrive at once? | The unique index keeps one; the other gets 409 |
+| How do you stop late predictions? | The prediction and the first ball of its over both write the over's gate document, so they can't both commit unaware of each other |
+| Why a gate per over instead of the Match? | Every ball writes the Match, so predictions would slow every ball. A ball writes a gate only when it starts an over. |
+| Does a wide start the over? | Yes. It carries that over's number, so it closes predictions for it |
+| What if the innings ends early? | The cut-short over is scored on its runs; overs never bowled are void (0 points) |
+| What if the server crashes before scoring? | Startup reconciliation settles it before the simulator starts; settling twice changes nothing |
+| Why not compute the leaderboard from balls? | Points are stored once, when the over is settled; the leaderboard only adds them up |

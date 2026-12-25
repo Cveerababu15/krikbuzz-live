@@ -16,7 +16,7 @@ Authenticated endpoints expect the header `Authorization: Bearer <token>`.
 | 401 | No token, an invalid or expired token, or wrong login credentials |
 | 403 | Logged in but not allowed (for example, a fan calling an admin endpoint) |
 | 404 | Route or resource not found |
-| 409 | Conflict, such as an email that is already registered |
+| 409 | Conflict: an email that is already registered, a duplicate prediction, or a prediction the match state does not allow (not live, wrong innings, over already started) |
 | 500 | Unexpected server error (details are only logged on the server) |
 
 ---
@@ -239,6 +239,91 @@ curl.exe -X POST http://localhost:5000/api/matches/demo/simulate -H "Authorizati
 
 ---
 
+## Predictions and leaderboard
+
+Fans predict how many runs an over will produce: `0-5`, `6-10` or `11+`. When the over completes, an exact bucket scores **10**, a neighbouring bucket **3**, and the far bucket (`0-5` against `11+`) **0**.
+
+**Over numbers are 0-based**, the same as `over` in ball messages: over `5` is the sixth over, shown as `5.x`. Runs in an over include extras (wides, no-balls, byes, leg-byes).
+
+### `POST /api/matches/:id/predictions`
+
+- **Auth:** fan only (`Authorization: Bearer <fan token>`). An admin gets 403.
+- **Body:**
+
+```json
+{ "innings": 1, "over": 5, "bucket": "6-10" }
+```
+
+| Field | Rules |
+|---|---|
+| `innings` | `1` or `2` (a number). Must be the match's current innings. |
+| `over` | Whole number from `0` to `oversPerInnings - 1`. Must not have started yet: any delivery of that over, even a wide, closes it. Future overs of the current innings are open. |
+| `bucket` | `"0-5"`, `"6-10"` or `"11+"` |
+
+Any other field, including a user ID, is ignored: the prediction always belongs to the logged-in fan. One prediction per fan per over (per innings, per match cycle).
+
+**201 Created**
+```json
+{
+  "prediction": {
+    "id": "6771b2c3d4e5f60123456789", "matchId": "demo", "cycle": 3, "innings": 1, "over": 5,
+    "bucket": "6-10", "status": "pending", "points": 0, "actualRuns": null, "actualBucket": null,
+    "createdAt": "2026-12-26T10:00:00.000Z", "scoredAt": null
+  }
+}
+```
+
+After the over completes, the stored prediction becomes `status: "scored"` with `actualRuns`, `actualBucket` and `points`. If the innings ends before the over is bowled, it becomes `status: "void"` with 0 points. An over cut short by the end of the innings is scored on the runs it produced.
+
+**Errors**
+
+| Status | Body | When |
+|---|---|---|
+| 400 | `{ "error": "Validation failed", "details": [...] }` | bad `innings`, `over` or `bucket` (all problems listed), or `over` beyond the match's overs |
+| 401 | `{ "error": "Authentication required" }` | no token, or an invalid/expired token |
+| 403 | `{ "error": "Fan access required" }` | an admin |
+| 404 | `{ "error": "Match not found" }` | unknown match |
+| 409 | `{ "error": "Match is not live" }` | scheduled or completed match |
+| 409 | `{ "error": "Predictions are only open for the current innings" }` | |
+| 409 | `{ "error": "Predictions for this over are closed" }` | the over's first delivery has been committed |
+| 409 | `{ "error": "Prediction already submitted for this over" }` | also when the same fan sends several requests at once: exactly one is stored |
+
+**Example**
+```powershell
+curl.exe -X POST http://localhost:5000/api/matches/demo/predictions -H "Authorization: Bearer <fan token>" -H "Content-Type: application/json" -d '{\"innings\":1,\"over\":5,\"bucket\":\"6-10\"}'
+```
+
+### `GET /api/matches/:id/leaderboard?limit=<n>`
+
+- **Auth:** none (public)
+- **Query:** `limit` optional, whole number 1–100, default 50
+
+**200 OK**
+```json
+{
+  "matchId": "demo",
+  "leaderboard": [
+    { "rank": 1, "userId": "6771…", "name": "Asha", "points": 23, "predictions": 4, "exact": 2, "adjacent": 1 },
+    { "rank": 2, "userId": "6772…", "name": "Ravi", "points": 13, "predictions": 3, "exact": 1, "adjacent": 1 },
+    { "rank": 2, "userId": "6773…", "name": "Zoya", "points": 13, "predictions": 2, "exact": 1, "adjacent": 1 }
+  ]
+}
+```
+
+- Points are summed from **settled** predictions (`scored` and `void`), across every cycle of the match. Pending predictions don't count yet; fans with no settled predictions are not listed.
+- Ranked by points. **Equal points share a rank** (1, 2, 2, 4). Within a tie, more exact predictions come first, then name.
+- Only the display name is exposed, never the email.
+
+**Errors:** `400` for an invalid `limit`, `404` `{ "error": "Match not found" }`.
+
+---
+
+## WebSocket
+
+Live balls: `/ws?matchId=<id>&since=<seq>`. See [WEBSOCKET_FLOW.md](WEBSOCKET_FLOW.md) for messages, close codes and the replay guarantees.
+
+---
+
 ## Pending
 
-Predictions, leaderboard, chat and Ask the Match endpoints will be added here as each module is built.
+Chat and Ask the Match endpoints will be added here as each module is built.

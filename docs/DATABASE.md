@@ -110,7 +110,7 @@ One document per delivery. Balls are never updated or deleted by the scoring cod
 | `scoreAfter` | `{ runs, wickets, legalBalls }` | the innings score after this ball |
 | `createdAt` | Date | automatic (no `updatedAt`) |
 
-**Indexes:** `_id`, and `match_1_seq_1` (**unique**). The unique index stops two balls from ever sharing a seq in the same match, and it also serves the reconnect replay query `find({ match, seq: { $gt: since } }).sort({ seq: 1 })`.
+**Indexes:** `_id`, `match_1_seq_1` (**unique**), and `match_1_cycle_1_innings_1_over_1`. The unique index stops two balls from ever sharing a seq in the same match, and it also serves the replay query `find({ match, seq: { $gt: since } }).sort({ seq: 1 })` (REST and WebSocket). The second index finds the balls of one over when predictions are scored, without scanning the match's whole history.
 
 ```json
 {
@@ -131,6 +131,8 @@ One document per delivery. Balls are never updated or deleted by the scoring cod
 1. `Match.findOneAndUpdate({ publicId, status: 'live' }, { $inc: { lastSeq: 1 } })`. The new `lastSeq` is this ball's `seq`.
 2. `Ball.create(...)` with the derived `seq`, `cycle`, `innings`, `over`, `ballInOver`, totals and `scoreAfter`.
 3. `match.save()` with the updated innings, and the innings or match transition if there is one.
+
+It also writes over gates (see [Prediction locking](#prediction-locking)), but only in two cases: a delivery in the first legal-ball slot of an over marks that over's gate `started`, and a delivery that ends an innings before its last over marks the remaining overs `closed`. Other deliveries write no gate.
 
 If any step fails, all three are undone, including the `lastSeq` increase, so seq numbers have no gaps. Transactions need a replica set: every MongoDB Atlas cluster is one, and the tests use `MongoMemoryReplSet`.
 
@@ -168,4 +170,70 @@ While the simulator runs, the demo adds about one ball every 2.5 s: roughly **34
 
 `MONGODB_URI` decides the database. A URI with no database path (`...mongodb.net/?retryWrites=...`) uses MongoDB's default database, `test`. To use a named database, put it in the path, e.g. `...mongodb.net/krikbuzz?retryWrites=...`.
 
-Collections for predictions and chat messages will be added with their modules.
+### `predictions` (model `Prediction`, `server/src/models/Prediction.js`)
+
+One document per fan per over predicted.
+
+| Field | Type | Rules |
+|---|---|---|
+| `user` | ObjectId → User | required; always the logged-in fan |
+| `match` | ObjectId → Match | required |
+| `cycle` | Number | the match's cycle when the prediction was made |
+| `innings` | Number | 1 or 2 |
+| `over` | Number | whole number ≥ 0, **0-based** like `Ball.over` |
+| `bucket` | String | `0-5` / `6-10` / `11+` |
+| `status` | String | `pending` / `scored` / `void`, default `pending` |
+| `actualRuns` | Number or null | runs the over produced (extras included), set when scored |
+| `actualBucket` | String or null | bucket of `actualRuns` |
+| `points` | Number | 0, 3 or 10, default 0 |
+| `scoredAt` | Date or null | when it was settled |
+| `createdAt`, `updatedAt` | Date | automatic |
+
+**Indexes:**
+- `match_1_cycle_1_innings_1_over_1_user_1` (**unique**): one prediction per fan per over, enforced by MongoDB even when the same fan sends several requests at once. Its prefix also serves settlement, which updates one over at a time.
+- `match_1_status_1`: pending predictions of a match (settlement, startup reconciliation) and settled ones (leaderboard).
+
+### `overgates` (model `OverGate`, `server/src/models/OverGate.js`)
+
+One small document per over that has been predicted or bowled. It is what serializes a prediction with the first delivery of its over.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `match` | ObjectId → Match | required |
+| `cycle` | Number | required |
+| `innings` | Number | 1 or 2 |
+| `over` | Number | 0-based, like `Ball.over` |
+| `status` | String | `open` (predictions allowed), `started` (its first delivery committed), `closed` (the innings ended before it was bowled) |
+| `predictions` | Number | increased by every accepted prediction: the write that conflicts. Not used by logic. |
+| `startedAtSeq` | Number or null | seq of the delivery that started the over. Set when the gate becomes `started` and never overwritten by later deliveries in the same slot. |
+| `createdAt`, `updatedAt` | Date | automatic |
+
+**Indexes:** `match_1_cycle_1_innings_1_over_1` (**unique**), and a **TTL** index on `createdAt` (24 hours). A gate only matters while its over can still be predicted; an expired gate is recreated by the next write, and predictions also check the last stored ball, so expiry can never reopen an over that has started. Volume: about one or two gates per over bowled (plus up to 19 `closed` gates at an early innings end), removed after a day.
+
+### Prediction locking
+
+A prediction must not be accepted once the first delivery of its over has been committed. `createPrediction` runs one transaction:
+
+1. Read the match (live? current innings? over within range?).
+2. Read the last ball (`seq = lastSeq`) and check the over has not started.
+3. Read the over's gate: if it exists and is not `open`, 409.
+4. Insert the prediction (a duplicate fails here, before the gate is touched).
+5. Upsert the gate with `$inc: { predictions: 1 }`.
+
+The first delivery of the over upserts the same gate (status `started`). MongoDB never lets a transaction write a document that another transaction has changed since it started, or is changing now: one of them gets a write conflict and is retried from the start. So either the prediction commits first (and the delivery retries after it), or the prediction is retried, sees the over has started and returns 409. Matches are no longer written by predictions.
+
+### How predictions are settled
+
+When an over completes (its sixth legal ball) or an innings ends, `settlePendingPredictions(match)` scores every pending over of the match that can no longer change:
+
+1. Sum `totalRuns` of the balls with that `{ match, cycle, innings, over }` (index above).
+2. No balls (the innings ended first): `status: "void"`, 0 points.
+3. Otherwise, for each bucket: `updateMany({ ..., bucket, status: "pending" }, { $set: { status: "scored", actualRuns, actualBucket, points, scoredAt } })`.
+
+Every update matches `status: "pending"` only, so settling twice or from two places at once changes nothing the second time. At startup, `reconcilePendingPredictions()` runs the same function for every match that has pending predictions (`Prediction.distinct('match', { status: 'pending' })`), which settles overs whose event was missed, including the last over of a match.
+
+### Leaderboard query
+
+`Prediction.aggregate`: `$match { match, status: { $in: ["scored", "void"] } }` → `$group` by user (points, predictions, exact, adjacent) → `$lookup` users (name only) → `$sort { points: -1, exact: -1, name: 1 }` → `$limit`. It reads predictions only, never balls.
+
+The chat collection will be added with its module.

@@ -47,5 +47,7 @@ const ballSchema = new mongoose.Schema(
 // One ball per sequence number per match. It also serves the replay query
 // find({ match, seq: { $gt: since } }).sort({ seq: 1 }).
 ballSchema.index({ match: 1, seq: 1 }, { unique: true });
+// The balls of one over, for scoring predictions.
+ballSchema.index({ match: 1, cycle: 1, innings: 1, over: 1 });
 
 export const Ball = mongoose.model('Ball', ballSchema);

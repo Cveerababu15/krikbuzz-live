@@ -34,3 +34,11 @@ export function requireAdmin(req, res, next) {
   }
   next();
 }
+
+// Must run after requireAuth. Predictions are for fans; admins run matches.
+export function requireFan(req, res, next) {
+  if (!req.user || req.user.role !== 'fan') {
+    throw new ApiError(403, 'Fan access required');
+  }
+  next();
+}

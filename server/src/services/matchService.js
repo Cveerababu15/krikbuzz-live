@@ -6,6 +6,7 @@ import { ApiError } from '../utils/ApiError.js';
 import { validateDelivery } from '../validators/deliveryValidators.js';
 import { toMatchResponse, toBallResponse } from '../serializers/matchSerializers.js';
 import { assertLeaseInTransaction } from './simulatorLeaseService.js';
+import { markOverStarted, closeRemainingOvers, retryOnGateConflict } from './overGateService.js';
 import {
   createInningsState,
   applyDelivery,
@@ -92,6 +93,16 @@ export async function getBallsSince(publicId, since) {
   const match = await findMatchByPublicId(publicId);
   const balls = await Ball.find({ match: match._id, seq: { $gt: since } })
     .sort({ seq: 1 })
+    .lean();
+  return balls.map((ball) => toBallResponse(ball, match.publicId));
+}
+
+// One page of balls after `since`, oldest first, for WebSocket replay. Paging
+// keeps memory bounded when a client asks for a long history.
+export async function getBallsAfter(match, since, limit) {
+  const balls = await Ball.find({ match: match._id, seq: { $gt: since } })
+    .sort({ seq: 1 })
+    .limit(limit)
     .lean();
   return balls.map((ball) => toBallResponse(ball, match.publicId));
 }
@@ -189,10 +200,14 @@ function updateMatchAfterDelivery(match, inningsAfter) {
 // Records one delivery. The seq increment, the Ball insert and the scoreboard
 // update happen in one transaction: either all are saved or none are.
 // Everything except the delivery itself is derived from the database.
+//
+// Over gates (for predictions): a delivery in the first legal-ball slot of an
+// over marks that over started, and a delivery that ends an innings early
+// closes the overs that will never be bowled. Other deliveries write no gate.
 export async function recordDelivery(publicId, deliveryInput, { fence } = {}) {
   const delivery = validateDelivery(deliveryInput);
 
-  return runInTransaction(async (session) => {
+  return retryOnGateConflict(() => runInTransaction(async (session) => {
     await verifyFence(publicId, fence, session);
 
     // The $inc is the first write, so concurrent deliveries for the same match
@@ -201,6 +216,11 @@ export async function recordDelivery(publicId, deliveryInput, { fence } = {}) {
 
     const inningsBefore = match.innings[match.currentInnings - 1].toObject();
     const { innings: inningsAfter, totalRuns, isLegal, overCompleted } = applyDelivery(inningsBefore, delivery);
+    const position = getDeliveryPosition(inningsBefore.legalBalls);
+    const gateKey = { match: match._id, cycle: match.cycle, innings: match.currentInnings };
+    if (position.ballInOver === 1) {
+      await markOverStarted({ ...gateKey, over: position.over }, match.lastSeq, session);
+    }
 
     const [ball] = await Ball.create(
       [
@@ -209,7 +229,7 @@ export async function recordDelivery(publicId, deliveryInput, { fence } = {}) {
           seq: match.lastSeq,
           cycle: match.cycle,
           innings: match.currentInnings,
-          ...getDeliveryPosition(inningsBefore.legalBalls),
+          ...position,
           ...delivery,
           totalRuns,
           isLegal,
@@ -224,8 +244,11 @@ export async function recordDelivery(publicId, deliveryInput, { fence } = {}) {
     );
 
     const { inningsCompleted, matchCompleted } = updateMatchAfterDelivery(match, inningsAfter);
+    if (inningsCompleted) {
+      await closeRemainingOvers(gateKey, position.over + 1, match.oversPerInnings, session);
+    }
     await match.save({ session });
 
     return { ball, match, overCompleted, inningsCompleted, matchCompleted };
-  });
+  }));
 }
