@@ -16,6 +16,7 @@
 | `JWT_EXPIRES_IN` | no (default `7d`) | Token lifetime |
 | `CLIENT_ORIGIN` | no | Comma-separated frontend origins allowed by CORS |
 | `GEMINI_API_KEY` | from AI module | Gemini API key |
+| `SIMULATOR_ENABLED` | no (default off) | Only the exact value `true` starts the demo simulator automatically. Keep it `false` locally; **production must set `true`**. The admin simulate endpoint works either way. |
 | `ADMIN_NAME`, `ADMIN_EMAIL`, `ADMIN_PASSWORD` | only for `create-admin` | Credentials for the admin account the script creates |
 
 `.env` is git-ignored. Only `.env.example` is committed.
@@ -227,3 +228,63 @@ Errors are thrown, not caught: Express 5 forwards them to `errorHandler`, which 
 ### Demo match at startup
 
 `server.js` calls `ensureDemoMatch()` right after `connectDatabase()`. It is an upsert with `$setOnInsert`, so it creates `demo` (Mumbai Mavericks vs Chennai Chargers, 20 overs, `scheduled`) only if it is missing and never changes an existing one. Running it on every restart is safe.
+
+## Live ball simulator (Module 5)
+
+### Files
+
+| File | Responsibility |
+|---|---|
+| `src/simulator/deliveryGenerator.js` | Pure. Weighted outcome tables per phase, a chase-pressure adjustment, `generateDelivery(situation, random)`, `createSeededRandom(seed)` for tests and `nextDelay(intervalMs, elapsedMs)` |
+| `src/simulator/strikeState.js` | Pure. `completedRuns(ball)`, `applyBallToStrikeState(state, ball)`, `rebuildStrikeState(balls)` |
+| `src/simulator/players.js` | Fictional 11-player squads for the two demo teams (generic names for other teams) and the five-bowler rotation |
+| `src/simulator/matchSimulator.js` | One loop for one match: `createMatchSimulator({ publicId, ownerId, intervalMs, loop, random, onDelivery, logger })` → `{ start, stop, tick, isRunning }` |
+| `src/simulator/simulationManager.js` | One loop per match per process: `startSimulation`, `startAutoSimulations`, `stopAllSimulations` (stops every loop; the manager stays usable), `shutdown` (permanent: blocks new loops, then stops all), `isSimulating`. Exports the server's instance, `simulationManager`. |
+| `src/models/SimulatorLease.js` | `{ _id: publicId, ownerId, token, expiresAt }` |
+| `src/services/simulatorLeaseService.js` | `acquireLease`, `releaseLease` (conditional on owner and token), `assertLeaseInTransaction`, `LeaseLostError`, `createOwnerId` |
+
+Changes to existing files: `recordDelivery(publicId, delivery, { fence })` and `startMatch(publicId, { fence })` take an optional fence (no fence = exactly the old behaviour); `matchService` gains `findBallsOfCurrentInnings` and `listLiveMatchIds`; `matchController.simulateMatch` and the admin route; `server.js` start and shutdown; `SIMULATOR_ENABLED` in `env.js`.
+
+### One tick
+
+1. If this loop holds no lease, try `acquireLease`. If another process holds it, log once ("waiting") and try again next tick.
+2. After acquiring, rebuild the strike state from the current innings' stored balls (retried each tick until it succeeds).
+3. If the match is `scheduled` or `completed`, call `startMatch(publicId, { fence })`. A non-looping match that has already completed once stops here instead.
+4. Build the situation (score, legal balls, target, striker, bowler) and call `generateDelivery`.
+5. `recordDelivery(publicId, delivery, { fence })`. The simulator never writes scores itself.
+6. Update the strike state from the saved ball, then call `onDelivery(result)` without awaiting it.
+
+Errors: `LeaseLostError` → standby; a 409 (someone else started the match) → ignored; anything else (e.g. database down) → logged once, then retried every tick, with one "recovered" line when saves work again.
+
+### Delivery generation
+
+Odds per phase (powerplay = first 30% of the overs, death = last 25%; for 20 overs: 1–6, 7–15, 16–20):
+
+| Outcome | Powerplay | Middle | Death |
+|---|---|---|---|
+| Dot | 36 | 34 | 28 |
+| 1 / 2 / 3 runs | 30 / 6 / 1 | 38 / 8 / 1 | 30 / 9 / 1 |
+| 4 / 6 | 14 / 3 | 8 / 3 | 12 / 8 |
+| Wicket | 4 | 3.5 | 6 |
+| Wide / no-ball | 3.5 / 0.7 | 2.5 / 0.5 | 3 / 0.8 |
+| Bye / leg-bye | 0.6 / 1.2 | 0.6 / 1 | 0.6 / 1.6 |
+
+In the second innings, if the required rate is more than 2 runs an over above the current rate, dots and singles become less likely and 4s, 6s and wickets more likely.
+
+Details, all within Module 3's validation rules: wicket kinds caught 55% / bowled 20% / lbw 15% / run out 7% / stumped 3%, always with **0 completed runs** and the striker out; wides 1 (90%), 2 or 5 (5% each), with a 2% chance of a stumping off a 1-run wide; no-balls 1 + 0, 1, 2, 4 or 6 bat runs; byes and leg-byes 1, 2 or 4.
+
+### Strike rotation
+
+| Delivery | Runs that change strike |
+|---|---|
+| Normal ball | `batterRuns` |
+| Wide | `extraRuns − 1` (the penalty is not run) |
+| No-ball | `batterRuns` (the penalty is not run) |
+| Bye / leg-bye | `extraRuns` |
+
+Odd completed runs swap strike; a legal ball that completes an over swaps again. After a wicket the next batter in the order (`battingOrder[wickets + 1]`) comes in on strike. Bowlers rotate `bowlers[over % 5]`: never two overs in a row, 4 overs each in 20.
+
+### Configuration and the admin endpoint
+
+- `SIMULATOR_ENABLED=true` → `demo` (and any match a restart left live) starts automatically after the server is listening.
+- `POST /api/matches/:id/simulate` (admin) works whatever the setting. A local admin using the shared Atlas database can acquire an **expired** lease (production asleep, stopped or crashed) and record demo balls there; while production holds a valid lease, the local loop only waits.

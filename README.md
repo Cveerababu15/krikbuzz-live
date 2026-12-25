@@ -8,9 +8,9 @@ A real-time cricket match centre with AI features: live ball-by-ball scores over
 |---|---|
 | 1. Backend foundation (config, Express app, MongoDB connection, error handling, health check) | Done and tested |
 | 2. Authentication and roles (fan, admin) | Done and tested (Atlas connection verified; signup and login not yet run against Atlas) |
-| 3. Match/ball models and scoring engine | Done and tested (in-memory replica set; Atlas supports transactions, deliveries not yet recorded there) |
+| 3. Match/ball models and scoring engine | Done and tested (deliveries recorded on Atlas by the simulator) |
 | 4. Match REST APIs (`GET /api/matches`, `GET /api/matches/:id/balls`) | Done and tested (also smoke-tested against Atlas) |
-| 5. Demo match simulator (at least one ball every 3 s, loops) | Not started |
+| 5. Live ball simulator (`demo` loops, one ball every 2.5 s, fenced lease, admin `POST /api/matches/:id/simulate`) | Done and tested (also run against Atlas) |
 | 6. WebSocket `/ws` with `since` replay | Not started |
 | 7. Predictions and leaderboard | Not started |
 | 8. Fan chat with rate limit and AI moderation | Not started |
@@ -33,14 +33,15 @@ krikbuzz-live/
 │   │   ├── config/      env.js (settings), database.js (Mongo connection)
 │   │   ├── controllers/ authController.js, matchController.js
 │   │   ├── middleware/  errorHandler.js, authMiddleware.js
-│   │   ├── models/      User.js, Match.js, Ball.js
+│   │   ├── models/      User.js, Match.js, Ball.js, SimulatorLease.js
 │   │   ├── routes/      healthRoutes.js, authRoutes.js, matchRoutes.js
 │   │   ├── serializers/ matchSerializers.js (allowlists for API responses)
-│   │   ├── services/    authService.js, scoringEngine.js, matchService.js
+│   │   ├── services/    authService.js, scoringEngine.js, matchService.js, simulatorLeaseService.js
+│   │   ├── simulator/   deliveryGenerator.js, strikeState.js, players.js, matchSimulator.js, simulationManager.js
 │   │   ├── utils/       ApiError.js
 │   │   ├── validators/  authValidators.js, deliveryValidators.js, matchValidators.js
 │   │   ├── app.js       builds the Express app
-│   │   └── server.js    entry point: config → database → demo match → listen
+│   │   └── server.js    entry point: config → database → demo match → listen → simulator
 │   ├── scripts/         createAdmin.js (the only way to create an admin)
 │   ├── tests/           node:test test files (helpers/ holds the replica-set setup)
 │   └── .env.example
@@ -65,6 +66,8 @@ npm run dev
 ```
 
 Check that it is running: `http://localhost:5000/health` should return `{"status":"ok","database":"connected",...}`.
+
+The demo simulator does **not** start locally unless `SIMULATOR_ENABLED=true` is set in `server/.env`. Production (Render) must set `SIMULATOR_ENABLED=true`. Uninterrupted simulation needs an always-on service: a sleeping free-tier instance records no balls while asleep, and resumes safely when it wakes.
 
 ## Tests
 

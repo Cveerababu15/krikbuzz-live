@@ -15,6 +15,8 @@ export const config = {
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || '7d',
   clientOrigins: parseOriginList(process.env.CLIENT_ORIGIN || 'http://localhost:5173'),
   geminiApiKey: process.env.GEMINI_API_KEY || '',
+  // Only the exact value "true" starts simulations automatically at startup.
+  simulatorEnabled: process.env.SIMULATOR_ENABLED === 'true',
 };
 
 const REQUIRED_SETTINGS = {

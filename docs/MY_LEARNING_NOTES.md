@@ -226,3 +226,72 @@ Query values arrive as text. Only a single string of digits is accepted (`"0"`, 
 | Why check `Number.isSafeInteger`? | Above 9007199254740991 JavaScript numbers lose precision, so `since` could silently become a different number. Such values are rejected with 400. |
 | Why are live matches listed first? | That's what a fan wants to see. Newest first within each status. |
 | What are `overs`, `runRate` and `target` in the list? | Calculated by the scoring engine when the response is built, not stored |
+
+---
+
+## Module 5: Live ball simulator
+
+### The big picture
+The simulator is a small loop that "bowls" the demo match on its own:
+1. roll weighted dice to decide what happens on the next ball,
+2. save it with `recordDelivery` (the same transaction as Module 3),
+3. wait about 2.5 seconds, and repeat.
+
+The simulator never touches the score directly. It only says "a four was hit"; the scoring engine and the transaction do the rest. So a simulated ball is saved exactly like any other ball.
+
+### Why `setTimeout` and not `setInterval`
+`setInterval` fires every 2.5 s even if the previous save is still running, so two saves could overlap. With `setTimeout`, the next tick is only scheduled **after** the current one has finished. The wait is shortened by however long the save took (`max(0, 2500 − elapsed)`), so balls stay about 2.5 s apart.
+
+**Why 2.5 s, not 3 s?** The requirement is "at least one ball every 3 seconds". Saving to Atlas takes a little time, so 2.5 s leaves half a second of safety margin.
+
+**How long is a match?** One innings is 120 legal balls × 2.5 s ≈ **5 minutes**, plus a few seconds for wides and no-balls. A full match is about 10–11 minutes, then the next cycle starts straight away.
+
+### Weighted dice
+Each outcome has odds (for example dot 34, single 38, four 8, six 3, wicket 3.5 in the middle overs). The odds change with the phase: more boundaries in the powerplay, more sixes and wickets at the death, and more risk when a chasing team is falling behind. That makes the match feel like T20 instead of pure noise. Every outcome is a combination that Module 3's validator already accepts, and a test checks 10,000 generated balls.
+
+### Who is on strike
+Only runs the batters actually **ran** change ends:
+- a wide's 1 penalty run and a no-ball's 1 penalty run are not run;
+- byes and leg-byes were run;
+- a 4 or 6 is even, so no change.
+
+Odd runs swap the batters, and they swap again at the end of every over. After a wicket, the next batter comes in on strike. Version 1 keeps dismissals simple: the striker is out and no runs were completed.
+
+**After a restart** the simulator has no memory, so it reads the current innings' balls from MongoDB and replays them through the same strike function. The database is the scorebook.
+
+### The lease (the most important idea in this module)
+**Problem:** during a deploy, Render briefly runs the old and new server together; a laptop might also be running. Two loops bowling the same match would double the pace.
+
+**A lease is a time-limited lock** stored in MongoDB: "process X may bowl `demo` until time T". It has a **token**, a number that goes up every time someone new takes the lease.
+
+**Why a simple check is not enough:** "check the lease, then save" leaves a gap. A save can be retried for up to 120 s, and the lease could change hands in between. So the check happens **inside** the save's transaction, as a **write** to the lease document: "this is still mine, with token 7; extend it". MongoDB never lets two writes to the same document both succeed:
+- if a new process took over first, the old process's write fails and **nothing is saved**;
+- if the old process's save started first, the takeover waits until it has finished.
+
+**Releasing** only works with the exact owner and token, so an old process shutting down late can never cancel the new owner's lease. The document is never deleted, so the token never goes backwards.
+
+**Honest limits:** the lease decides who can **save** balls. A standby or stale loop can still be running; it just can't commit. After a crash, nobody bowls until the lease runs out (up to 15 s).
+
+### When the database fails
+- If saving a ball fails, the whole transaction is undone: no ball, no seq used up, no score change. The loop logs the error once, tries the same ball again on the next tick, and logs once more when it recovers.
+- A stopped simulator object never starts again. Restarting a match always creates a fresh simulator, so a late-finishing save from the old one can never start a second loop.
+- **A lesson from a flaky test:** my first database-failure test closed the database connection in the middle of the loop. Sometimes that happened while a save was half done. MongoDB kept that half-done transaction open on the server, holding locks on the match, and every new save waited behind it until MongoDB cleaned it up: about 89 s in the slowest run I saw. The test only waited 5 s, so it failed about 3 runs in 8.
+- **The fix was in the test, not the simulator.** The new test makes the ball save throw an error 3 times while the connection stays up. That checks my own recovery logic the same way on every run. The slow cleanup after a lost connection is MongoDB's behaviour; it is written down as a known limitation (no data is lost, but balls can pause for a while), and 89 s is what I observed, not a promise.
+
+### Starting and stopping
+- `SIMULATOR_ENABLED=true` (production) starts the demo automatically **after** the server is listening, without waiting for the first ball, so the website is never held up.
+- Locally it is off by default, so a laptop doesn't write demo balls into the shared database.
+- `POST /api/matches/:id/simulate` (admin only) starts or resumes a match on purpose. Locally against the shared Atlas database, it can take the demo lease if production is not holding it, so avoid doing that against production data.
+- On shutdown, each loop finishes its current save, releases its lease, and only then is the database closed.
+
+### Likely walkthrough questions
+| Question | Short answer |
+|---|---|
+| Can two servers bowl the same match? | Both can be running a loop, but only the lease holder can commit: the ownership check is a write inside the delivery transaction |
+| What is a fencing token? | A number that increases with every new lease holder. A save carrying an old token is rejected. |
+| What happens if the database connection drops mid-ball? | Nothing half-saved. Usually the next tick just retries. If MongoDB still holds the abandoned transaction's locks, balls pause until it cleans it up (about 89 s in the worst local run; not a guaranteed figure). |
+| What happens if the server crashes mid-ball? | The transaction never commits, so there is no half-saved ball. Another process takes over after the lease expires (≤ 15 s). |
+| What happens after a restart? | The match state, `lastSeq` and the balls are in MongoDB. The loop reads them, rebuilds who is on strike and continues from the next seq. |
+| Why not delete old demo balls? | `since` replay promises every stored ball; deleting cycles would break it. Storage is monitored instead. |
+| Does AI commentary slow down the balls? | No. The `onDelivery` hook runs after the commit and is not awaited. |
+| Does the demo run forever on Render's free tier? | No: a sleeping instance records nothing. It resumes safely on wake; uninterrupted play needs an always-on service. |

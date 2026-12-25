@@ -200,6 +200,45 @@ Returns **every** stored ball of the match whose `seq` is greater than `since`, 
 
 ---
 
+### `POST /api/matches/:id/simulate`
+
+Starts, or resumes, continuous simulation of a match: one generated ball about every 2.5 seconds, saved through the normal delivery transaction.
+
+- **Auth:** admin only (`Authorization: Bearer <admin token>`)
+- **Body:** none (anything sent is ignored)
+
+**200 OK**
+```json
+{ "matchId": "m-1a2b3c4d", "simulating": true, "started": true }
+```
+
+| Field | Meaning |
+|---|---|
+| `matchId` | The match's public ID (lowercased, e.g. `DEMO` → `demo`) |
+| `simulating` | Always `true` after a successful call |
+| `started` | `true` if this call started a loop on this server; `false` if this server was already simulating the match (the `demo` loop is normally already running) |
+
+What happens next depends on the match:
+- `scheduled` → it is started and balls begin.
+- `live` → balls continue from the stored score.
+- `completed` → its next cycle starts (`lastSeq` keeps increasing).
+- `demo` loops forever; any other match stops after it completes.
+
+`started: true` means this server now runs a loop for the match. **Which server actually records balls is decided by the simulator lease**: if another server holds it, this loop waits and records nothing until the lease is released or expires.
+
+**Errors**
+- `401` `{ "error": "Authentication required" }` (no token), or `401` for an invalid or expired token
+- `403` `{ "error": "Admin access required" }` for a fan
+- `404` `{ "error": "Match not found" }`
+- `400` `{ "error": "Invalid URL encoding" }` for a malformed ID
+
+**Example**
+```powershell
+curl.exe -X POST http://localhost:5000/api/matches/demo/simulate -H "Authorization: Bearer <admin token>"
+```
+
+---
+
 ## Pending
 
 Predictions, leaderboard, chat and Ask the Match endpoints will be added here as each module is built.

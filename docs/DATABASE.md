@@ -147,6 +147,23 @@ The demo is one permanent Match with `publicId: "demo"`. When a playthrough ends
 
 Both use `.lean()` (plain objects, no Mongoose documents) because they only read.
 
+### `simulatorleases` (model `SimulatorLease`, `server/src/models/SimulatorLease.js`)
+
+One document per simulated match. It decides which server process may commit deliveries for that match.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `_id` | String | The match's `publicId`, e.g. `"demo"` |
+| `ownerId` | String | `<host>:<pid>:<random>` of the process holding the lease |
+| `token` | Number | Fencing token: increases by 1 at every acquisition, never decreases |
+| `expiresAt` | Date | MongoDB server time when the lease runs out (15 s after the last renewal) |
+
+Documents are never deleted: releasing sets `expiresAt` to now and keeps the token, so a later holder always has a higher token. Every fenced delivery transaction also writes this document (the ownership check), so each simulated ball writes three documents in one transaction: lease, match and ball.
+
+### Ball volume
+
+While the simulator runs, the demo adds about one ball every 2.5 s: roughly **34,500 balls a day**. All ball history is kept (no pruning), because `GET /api/matches/:id/balls` promises complete replay from any `since`. Atlas storage is monitored separately.
+
 ### Database name
 
 `MONGODB_URI` decides the database. A URI with no database path (`...mongodb.net/?retryWrites=...`) uses MongoDB's default database, `test`. To use a named database, put it in the path, e.g. `...mongodb.net/krikbuzz?retryWrites=...`.
