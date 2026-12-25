@@ -4,6 +4,7 @@ import { Match, DEMO_MATCH_PUBLIC_ID } from '../models/Match.js';
 import { Ball } from '../models/Ball.js';
 import { ApiError } from '../utils/ApiError.js';
 import { validateDelivery } from '../validators/deliveryValidators.js';
+import { toMatchResponse, toBallResponse } from '../serializers/matchSerializers.js';
 import {
   createInningsState,
   applyDelivery,
@@ -18,6 +19,10 @@ const DEFAULT_DEMO_MATCH = {
   teamB: 'Chennai Chargers',
   oversPerInnings: 20,
 };
+
+// Caps the match list only; ball history is never capped.
+const MATCH_LIST_LIMIT = 100;
+const STATUS_ORDER = { live: 0, scheduled: 1, completed: 2 };
 
 // Transaction callbacks may run more than once (MongoDB retries them after a
 // write conflict), so they must only read and write the database. Broadcasts,
@@ -53,6 +58,23 @@ export async function findMatchByPublicId(publicId, session = null) {
     throw new ApiError(404, 'Match not found');
   }
   return match;
+}
+
+// Live matches first, then scheduled, then completed; newest first within each
+// status. Array.prototype.sort is stable, so the createdAt order is kept.
+export async function listMatches() {
+  const matches = await Match.find().sort({ createdAt: -1 }).limit(MATCH_LIST_LIMIT).lean();
+  matches.sort((first, second) => STATUS_ORDER[first.status] - STATUS_ORDER[second.status]);
+  return matches.map(toMatchResponse);
+}
+
+// Every ball after `since`, oldest first, using the { match: 1, seq: 1 } index.
+export async function getBallsSince(publicId, since) {
+  const match = await findMatchByPublicId(publicId);
+  const balls = await Ball.find({ match: match._id, seq: { $gt: since } })
+    .sort({ seq: 1 })
+    .lean();
+  return balls.map((ball) => toBallResponse(ball, match.publicId));
 }
 
 // Safe to call any number of times, including concurrently: the unique

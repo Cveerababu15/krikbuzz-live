@@ -7,9 +7,9 @@ A real-time cricket match centre with AI features: live ball-by-ball scores over
 | Module | Status |
 |---|---|
 | 1. Backend foundation (config, Express app, MongoDB connection, error handling, health check) | Done and tested |
-| 2. Authentication and roles (fan, admin) | Done and tested (Atlas connection not yet verified) |
-| 3. Match/ball models and scoring engine | Done and tested (in-memory replica set; Atlas not yet verified) |
-| 4. Match APIs | Not started |
+| 2. Authentication and roles (fan, admin) | Done and tested (Atlas connection verified; signup and login not yet run against Atlas) |
+| 3. Match/ball models and scoring engine | Done and tested (in-memory replica set; Atlas supports transactions, deliveries not yet recorded there) |
+| 4. Match REST APIs (`GET /api/matches`, `GET /api/matches/:id/balls`) | Done and tested (also smoke-tested against Atlas) |
 | 5. Demo match simulator (at least one ball every 3 s, loops) | Not started |
 | 6. WebSocket `/ws` with `since` replay | Not started |
 | 7. Predictions and leaderboard | Not started |
@@ -31,15 +31,16 @@ krikbuzz-live/
 ├── server/            Express API + WebSocket server
 │   ├── src/
 │   │   ├── config/      env.js (settings), database.js (Mongo connection)
-│   │   ├── controllers/ authController.js
+│   │   ├── controllers/ authController.js, matchController.js
 │   │   ├── middleware/  errorHandler.js, authMiddleware.js
 │   │   ├── models/      User.js, Match.js, Ball.js
-│   │   ├── routes/      healthRoutes.js, authRoutes.js
+│   │   ├── routes/      healthRoutes.js, authRoutes.js, matchRoutes.js
+│   │   ├── serializers/ matchSerializers.js (allowlists for API responses)
 │   │   ├── services/    authService.js, scoringEngine.js, matchService.js
 │   │   ├── utils/       ApiError.js
-│   │   ├── validators/  authValidators.js, deliveryValidators.js
+│   │   ├── validators/  authValidators.js, deliveryValidators.js, matchValidators.js
 │   │   ├── app.js       builds the Express app
-│   │   └── server.js    entry point: config → database → listen
+│   │   └── server.js    entry point: config → database → demo match → listen
 │   ├── scripts/         createAdmin.js (the only way to create an admin)
 │   ├── tests/           node:test test files (helpers/ holds the replica-set setup)
 │   └── .env.example

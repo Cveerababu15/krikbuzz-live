@@ -29,11 +29,11 @@ The MongoDB version is pinned to **7.0.14** in `server/package.json` (`config.mo
 | Kind | Files | Needs MongoDB |
 |---|---|---|
 | Unit | `scoringEngine.test.js` (scoring engine and delivery validator) | no |
-| Integration | `foundation.test.js` (HTTP app, no database), `auth.test.js`, `matchModels.test.js`, `matchService.test.js` | yes, except `foundation.test.js` |
+| Integration | `foundation.test.js` (HTTP app, no database), `auth.test.js`, `matchModels.test.js`, `matchService.test.js`, `matchRoutes.test.js` (HTTP app + replica set) | yes, except `foundation.test.js` |
 
 ## Current coverage
 
-**Last run: 95 tests, 95 passed, 0 failed (Node 22.15.0, about 36 s, most of it starting the in-memory MongoDB instances).** `matchService.test.js` was also run 3 more times on its own to check the concurrency tests for flakiness: 32/32 passed each time.
+**Last run (2026-12-25): 115 tests, 115 passed, 0 failed (Node 22.15.0, about 29 s, most of it starting the in-memory MongoDB instances).** `matchRoutes.test.js` on its own: 20/20.
 
 ### `tests/scoringEngine.test.js` (22 unit tests)
 
@@ -66,6 +66,17 @@ Match defaults; required fields; the same team twice (ignoring case); invalid ov
 | **Concurrency** | 25 simultaneous deliveries give seq exactly 1–25, `lastSeq` 25, correct totals, and every `scoreAfter` distinct |
 | **Innings transitions** | 6th legal ball ends innings 1 and swaps the teams; 10 wickets end it early; innings 2 starts at 0.1 with seq continuing; target reached (won by wickets); run out on the winning ball; all out short (won by runs); overs used up (won by runs); tie; a wide can't end an innings; deliveries after completion give 409 |
 | **Cycles** | The next cycle resets the score but keeps `lastSeq` (the next seq is 9, not 1); balls are tagged with their cycle; replay from `since=6` returns 7–11 across the cycle boundary with no gaps or duplicates; two simultaneous `startMatch` calls start exactly one new cycle |
+
+### `tests/matchRoutes.test.js` (20 HTTP integration tests)
+
+Real HTTP requests to `createApp()` on a random port, against the in-memory replica set. Balls are recorded through the real `startMatch` and `recordDelivery`. `bufferCommands` is `false`, as in production.
+
+| Area | What is checked |
+|---|---|
+| Listing | Empty list gives `{ matches: [] }`; exact key set with `id: "demo"` and no `_id`, `__v`, `publicId` or timestamps; calculated `overs`, `runRate`, `target` and `requiredRunRate` (17 in 1.0 overs gives 17.00; target 18, 14 needed off 11 balls gives 7.64); order live → scheduled → completed, newest first |
+| Ball history | `demo` before any delivery gives `{ balls: [] }`; `DEMO` works; `since` omitted and `since=0` both give every ball; `since=10` of 15 gives exactly 11–15; strictly ascending with no gaps over a mixed over (wides, no-balls, byes, wicket); `since` at or past the last seq gives an empty list; exact ball key set and values, with `matchId` and no internal fields |
+| Errors and safety | Unknown match gives 404; a malformed percent-encoded ID (`/api/matches/%E0%A4%A/balls`) gives 400 `Invalid URL encoding` and logs nothing; `since` of `-1`, `1.5`, `abc`, empty, `1e3`, `" 1"`, given twice, `9007199254740992` (one above the largest safe integer) or 30 digits gives 400, and `Ball.find` is never called; the largest safe integer `9007199254740991` is accepted; `since[$gt]=2` is not treated as `since` (all balls returned); two interleaved matches never return each other's balls; history across a cycle boundary is complete and in order |
+| Database errors | With the connection closed, both endpoints return 500 `Internal server error` and the real error is logged on the server only (captured with `t.mock`, so the test output stays clean) |
 
 ### `tests/auth.test.js` (21 tests)
 
@@ -100,12 +111,15 @@ The middleware is tested on a small test-only Express app, because no contest en
 | `MONGODB_URI` and `JWT_SECRET` unset | Exits 1: `Missing required environment variables: MONGODB_URI, JWT_SECRET` |
 | `MONGODB_URI` points to an unreachable host | Exits 1: `connect ECONNREFUSED` |
 | Real `server/.env` (2026-12-24) | Exits 1: `bad auth : authentication failed`. Atlas rejected the username or password in `MONGODB_URI`. |
+| Real `server/.env` (2026-12-25), read-only check | Connected. The cluster is a replica set, and a read-only transaction succeeded. |
+| Real `server/.env` (2026-12-25), server started on port 5055 | Connected and created `demo`. `/api/health` 200; `/api/matches` listed `demo` (scheduled, `lastSeq` 0); `/api/matches/demo/balls` 200 `{ "balls": [] }`; `?since=-1` 400; unknown match 404. The URI has no database name, so the data is in the default `test` database. |
 
 ### Not yet verified
 
-- **Connecting to the real Atlas cluster.** Once the Atlas credentials are fixed, start the server and check `GET /health` (200), then sign up and log in through the real API.
+- Signing up and logging in through the real API against Atlas.
+- Recording deliveries (write transactions) against Atlas. It will first happen when the simulator runs in Module 5.
 - `npm run create-admin` against Atlas. Its logic (`createOrPromoteAdmin`) is covered by the tests above.
 
 ## Planned test areas
 
-As each module is built: match API routes and roles, the simulator timing (at least one ball every 3 s), WebSocket `since` replay over the network with no gaps or duplicates, prediction bucket scoring (10 / 3 / 0), the chat rate limit (5 per 10 s) and the 422 moderation response.
+As each module is built: the simulator timing (at least one ball every 3 s), WebSocket `since` replay over the network with no gaps or duplicates, prediction bucket scoring (10 / 3 / 0), the chat rate limit (5 per 10 s) and the 422 moderation response.
