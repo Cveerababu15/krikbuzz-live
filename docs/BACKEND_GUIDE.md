@@ -126,3 +126,56 @@ Protected route (from later modules)
 3. Log in through `POST /api/auth/login` as usual. The response shows `role: "admin"`.
 
 Running the script again with the same email resets that account's password and keeps it as admin.
+
+## Matches and scoring module (Module 3)
+
+Module 3 adds no HTTP routes. It provides the models and services that the match APIs (Module 4), the simulator (Module 5) and the WebSocket server (Module 6) will call.
+
+### Files
+
+| File | Layer | Responsibility |
+|---|---|---|
+| `src/services/scoringEngine.js` | Service (no database) | The cricket rules: `createInningsState`, `calculateDelivery`, `applyDelivery`, `getDeliveryPosition`, `formatOvers`, `calculateRunRate`, `calculateRequiredRunRate`, `calculateTarget`, `isInningsComplete`, `determineResult`. Also exports `EXTRA_TYPES`, `WICKET_KINDS`, `BALLS_PER_OVER` and `MAX_WICKETS`. |
+| `src/validators/deliveryValidators.js` | Validation | `validateDelivery(input)` checks the allowed combinations and returns a new object with only `batterRuns`, `extraType`, `extraRuns`, `wicket`, `batter` and `bowler`. Anything else in the input is dropped. An unknown `extraType` gives 400; the lookup uses `Object.hasOwn`, so inherited keys such as `toString` are rejected too. |
+| `src/models/Match.js` | Model | Match identity (`publicId`), the scoreboard, `cycle` and `lastSeq` |
+| `src/models/Ball.js` | Model | One document per delivery, with a unique `{ match, seq }` index |
+| `src/services/matchService.js` | Service | `createMatch`, `findMatchByPublicId`, `ensureDemoMatch`, `startMatch`, `recordDelivery` |
+
+### Supported deliveries
+
+| `extraType` | `batterRuns` | `extraRuns` (default) | Legal | Runs added | Extras counter | Wickets allowed |
+|---|---|---|---|---|---|---|
+| `none` | 0–6 | 0 | yes | `batterRuns` | none | all five kinds |
+| `wide` | 0 | 1–5 (1) | no | `extraRuns` | `wides += extraRuns` | `stumped`, `runOut` |
+| `noBall` | 0–6 | exactly 1 (1) | no | `1 + batterRuns` | `noBalls += 1` | `runOut` |
+| `bye` | 0 | 1–4 (1) | yes | `extraRuns` | `byes += extraRuns` | `runOut` |
+| `legBye` | 0 | 1–4 (1) | yes | `extraRuns` | `legByes += extraRuns` | `runOut` |
+
+These rules mean that `runs = sum of batterRuns + wides + noBalls + byes + legByes` always holds.
+
+**Not supported** (rejected with 400, or simply not modelled): byes or leg-byes off a no-ball, penalty runs, byes or leg-byes above 4, free hits, dead balls, short runs, retirements, the dismissals `hitWicket`, `obstructingTheField`, `handledTheBall` and `timedOut`, strike rotation, individual batting and bowling figures, DLS and super overs.
+
+### `matchService` functions
+
+| Function | What it does | Errors |
+|---|---|---|
+| `createMatch({ publicId?, teamA, teamB, oversPerInnings? })` | Creates a scheduled match. Generates `m-<8 hex characters>` if no `publicId` is given. | 400 (schema validation), 409 `Match ID already exists` |
+| `findMatchByPublicId(publicId, session?)` | Trims and lowercases the ID, then looks it up. A non-string ID is treated as not found. | 404 `Match not found` |
+| `ensureDemoMatch(settings?)` | Creates the `demo` match if it doesn't exist. Safe to call concurrently, and never changes an existing demo. | none |
+| `startMatch(publicId)` | `scheduled` → `live` with innings 1. `completed` → next cycle (`cycle + 1`, fresh innings 1, `result` cleared, **`lastSeq` kept**). Runs in a transaction. | 404, 409 `Match is already live` |
+| `recordDelivery(publicId, delivery)` | Validates the delivery, then in **one transaction** reserves the seq, inserts the Ball and updates the scoreboard and any innings or match transition. Returns `{ ball, match, overCompleted, inningsCompleted, matchCompleted }`. | 400 `Invalid delivery`, 404, 409 `Match is not live` |
+
+### Innings transitions (inside the delivery transaction)
+
+| When | Result |
+|---|---|
+| Innings 1 ends (10 wickets, or `legalBalls === oversPerInnings × 6`) | `innings[0].isComplete = true`; innings 2 is added with the teams swapped; `currentInnings = 2`; the status stays `live`; `inningsCompleted: true` |
+| First ball of innings 2 | `innings: 2`, `over: 0`, `ballInOver: 1`, next `seq` |
+| Innings 2 reaches the target (`runs >= innings[0].runs + 1`) | Completed: `"<chasing team> won by N wicket(s)"` with N = `10 − wickets` (at least 1). Checked before all out, so a run out on the winning ball still counts as a win. |
+| Innings 2 all out, or overs used up, short of the target | Completed: `"<team batting first> won by N run(s)"`, or `"Match tied"` if the scores are level |
+| Any delivery after completion | 409 `Match is not live` |
+
+### Rules for code that calls `recordDelivery` and `startMatch`
+
+- Transaction callbacks can run more than once (MongoDB retries them after a write conflict). WebSocket broadcasts, Gemini calls and any other side effects must happen **after** the returned promise resolves, never inside the transaction.
+- Use the returned `ball` and `match`, which reflect the committed data.

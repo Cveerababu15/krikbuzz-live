@@ -50,4 +50,32 @@ Any code can `throw new ApiError(status, message)`. Express 5 automatically forw
 | `node:test` + `fetch` instead of Jest/Supertest | Built into Node 22, no extra dependencies |
 | `app.js` separate from `server.js` | Tests can build the app without a database or open port |
 | `bufferCommands: false` in Mongoose | A database outage returns an error immediately instead of hanging requests |
+| One transaction per delivery | A ball, its seq and the scoreboard are always saved together or not at all (see below) |
+| Scoring engine without database access | Cricket rules can be unit-tested directly and reused by the simulator, WebSocket and AI modules |
+| Public `publicId` (e.g. `demo`) separate from `_id` | Routes and WebSocket messages use a readable, permanent ID; Ball documents keep a stable ObjectId reference |
 | ES modules (`"type": "module"`) | Same `import` syntax as the React frontend |
+
+## Match data consistency (Module 3)
+
+Recording a delivery changes two documents: a new **Ball** is inserted, and the **Match** scoreboard is updated. Both, together with the sequence number increment, happen in **one MongoDB transaction** in `matchService.recordDelivery`:
+
+```
+transaction {
+  Match.findOneAndUpdate({ publicId, status: 'live' }, { $inc: { lastSeq: 1 } })   → seq
+  Ball.create({ match, seq, cycle, innings, over, ballInOver, ...delivery, totals, scoreAfter })
+  match.save()   → innings totals, plus the innings or match transition
+}
+then (outside the transaction): the caller broadcasts or triggers AI
+```
+
+| Problem | How it is handled |
+|---|---|
+| Two deliveries at the same moment | Both try to update the same Match document first. MongoDB aborts one with a write conflict, and Mongoose retries it with the new `lastSeq`. Deliveries for one match are applied one at a time. |
+| Duplicate seq | Prevented by the atomic `$inc`. The unique `{ match, seq }` index rejects anything that slips through. |
+| A crash between writes | Impossible to leave half-written data: an aborted transaction undoes the Ball insert, the score change and the `$inc`, so there are no gaps either. |
+| Server restart | `lastSeq` is stored in MongoDB, so counting continues from where it stopped. |
+| Looping demo | One permanent `demo` match. Each playthrough is a new `cycle`; `lastSeq` is never reset. |
+
+Alternatives considered: separate atomic updates without a transaction (a crash between writes would leave the ball and the score out of step), `max(seq) + 1` (two requests can read the same value at once), and an in-memory counter (lost on restart, not shared between instances).
+
+**Requirement:** transactions need a replica set. All MongoDB Atlas clusters, including the free tier, are replica sets. The tests use `MongoMemoryReplSet`.

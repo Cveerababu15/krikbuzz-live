@@ -17,13 +17,55 @@ Tests run one file at a time (`--test-concurrency=1`).
 
 ## Test database
 
-Tests that need MongoDB start a temporary local `mongod` through mongodb-memory-server, so **tests never touch Atlas** and each run starts empty (`beforeEach` also clears the users collection).
+Tests that need MongoDB start a temporary local `mongod` through mongodb-memory-server, so **tests never touch Atlas**, and each test starts with empty collections (`beforeEach` clears them).
+
+- `auth.test.js` uses a standalone `MongoMemoryServer`.
+- The match tests use `tests/helpers/testDatabase.js`, which starts a single-node **`MongoMemoryReplSet`**. Transactions only work on a replica set, as on Atlas. The helper isn't a `*.test.js` file, so the test runner doesn't run it on its own.
 
 The MongoDB version is pinned to **7.0.14** in `server/package.json` (`config.mongodbMemoryServer.version`). The default 8.3.16 Windows binary crashed on start with an access violation (exit code 3221225477) on the development machine. The first run downloads about 360 MB, which is then cached.
 
+## Unit and integration tests
+
+| Kind | Files | Needs MongoDB |
+|---|---|---|
+| Unit | `scoringEngine.test.js` (scoring engine and delivery validator) | no |
+| Integration | `foundation.test.js` (HTTP app, no database), `auth.test.js`, `matchModels.test.js`, `matchService.test.js` | yes, except `foundation.test.js` |
+
 ## Current coverage
 
-**Last run: 30 tests, 30 passed, 0 failed (Node 22.15.0, about 5 s).**
+**Last run: 95 tests, 95 passed, 0 failed (Node 22.15.0, about 36 s, most of it starting the in-memory MongoDB instances).** `matchService.test.js` was also run 3 more times on its own to check the concurrency tests for flakiness: 32/32 passed each time.
+
+### `tests/scoringEngine.test.js` (22 unit tests)
+
+| Area | What is checked |
+|---|---|
+| Normal deliveries | Dot, 1, 2, 3, 4 and 6: runs, legal-ball count, run rate (6.92, 7.54, 7.85 from 45/2 after 6.2 overs) |
+| Extras | Wide (1) and wide with runs (3); no-ball + 4 = 5 runs; bye 2; leg-bye 1. Correct legality and correct extras counter each time. |
+| Wickets | Bowled; run out with a completed run; stumped off a wide; run out off a no-ball |
+| Invariant | After a mixed sequence, runs = batter runs + wides + noBalls + byes + legByes |
+| Overs | `overCompleted` only on the 6th legal ball (not after a wide); `getDeliveryPosition`; `formatOvers` (0.0, 0.5, 1.0, 6.2, 20.0) |
+| Rates | Run rate (0 balls gives 0; 45/38 gives 7.11); required run rate, including target reached and no balls left |
+| Innings and results | `isInningsComplete` (all out, overs, target); `calculateTarget`; `determineResult` (by wickets, by runs, tie, singular "1 run" / "1 wicket") |
+| Immutability | `applyDelivery` doesn't change its input |
+| Validator | Defaults; calculated fields (`seq`, `totalRuns`, `isLegal`, ...) are dropped; 25 invalid or unsupported inputs give 400; an unknown `extraType`, including inherited object keys such as `toString` and `constructor`, is reported as such; all problems listed at once |
+
+### `tests/matchModels.test.js` (11 integration tests)
+
+Match defaults; required fields; the same team twice (ignoring case); invalid overs (0, 51, 2.5), status, cycle and lastSeq; at most 2 innings; `publicId` trimmed and lowercased, with 7 invalid formats rejected; `publicId` unique (11000) and immutable (on both `save` and `updateOne`); Ball required fields; Ball out-of-range values; `{ match, seq }` unique within a match but allowed across matches.
+
+### `tests/matchService.test.js` (32 integration tests)
+
+| Area | What is checked |
+|---|---|
+| Public ID and demo | Generated IDs match `m-<8 hex>`; a duplicate `demo` gives 409; lookups are normalised (`"  DEMO "`); unknown and `{ $ne: null }` IDs give 404; 5 concurrent `ensureDemoMatch` calls create 1 document; an existing demo is never overwritten |
+| Starting | Scheduled → live, with innings 1 and cycle 1; already live gives 409; unknown gives 404 |
+| Recording | Scheduled or completed match gives 409 with `lastSeq` unchanged; unknown gives 404; invalid delivery gives 400 with nothing saved; all derived fields correct; client-sent `seq`/`cycle`/`innings`/`over`/`totalRuns`/`isLegal`/`scoreAfter` ignored |
+| Sequence | seq 1–10 in order; a wide shares the next ball slot; seq continues after disconnecting and reconnecting |
+| Consistency | After a mixed sequence, the scoreboard equals the sums over stored balls (runs, each extras counter, wickets, legal balls), and the last `scoreAfter` equals the scoreboard |
+| **Rollback** | A Ball insert that fails (seq already taken) leaves `lastSeq` at 0 and the score unchanged |
+| **Concurrency** | 25 simultaneous deliveries give seq exactly 1–25, `lastSeq` 25, correct totals, and every `scoreAfter` distinct |
+| **Innings transitions** | 6th legal ball ends innings 1 and swaps the teams; 10 wickets end it early; innings 2 starts at 0.1 with seq continuing; target reached (won by wickets); run out on the winning ball; all out short (won by runs); overs used up (won by runs); tie; a wide can't end an innings; deliveries after completion give 409 |
+| **Cycles** | The next cycle resets the score but keeps `lastSeq` (the next seq is 9, not 1); balls are tagged with their cycle; replay from `since=6` returns 7–11 across the cycle boundary with no gaps or duplicates; two simultaneous `startMatch` calls start exactly one new cycle |
 
 ### `tests/auth.test.js` (21 tests)
 
@@ -66,4 +108,4 @@ The middleware is tested on a small test-only Express app, because no contest en
 
 ## Planned test areas
 
-As each module is built: the scoring engine (pure functions, unit tests), ball `seq` ordering, WebSocket `since` replay with no gaps and no duplicates, prediction bucket scoring (10 / 3 / 0), chat rate limit (5 per 10 s) and the 422 moderation response.
+As each module is built: match API routes and roles, the simulator timing (at least one ball every 3 s), WebSocket `since` replay over the network with no gaps or duplicates, prediction bucket scoring (10 / 3 / 0), the chat rate limit (5 per 10 s) and the 422 moderation response.
