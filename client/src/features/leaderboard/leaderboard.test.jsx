@@ -19,7 +19,10 @@ const entries = [
   { rank: 4, userId: 'u4', name: 'Kiran', points: 3, predictions: 1, exact: 0, adjacent: 1 },
 ];
 
-beforeEach(() => api.getLeaderboard.mockReset());
+// A block body: returning the mock would make Vitest call it as a cleanup function.
+beforeEach(() => {
+  api.getLeaderboard.mockReset();
+});
 
 describe('ranks and ties', () => {
   it('shows a rank shared with a neighbour as "=n"', () => {

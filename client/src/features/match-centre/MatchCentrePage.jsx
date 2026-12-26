@@ -31,6 +31,8 @@ import { MyPredictions } from '../predictions/MyPredictions.jsx';
 import { RoleNotice, SignInPrompt } from '../../components/SignInPrompt.jsx';
 import { useLeaderboard } from '../leaderboard/useLeaderboard.js';
 import { LeaderboardSection, LeaderboardTopTen } from '../leaderboard/LeaderboardView.jsx';
+import { useAsk } from '../ask/useAsk.js';
+import { AskPanel } from '../ask/AskPanel.jsx';
 
 // On large screens chat lives in the side column, so its tab is hidden there.
 const TABS = [
@@ -39,6 +41,7 @@ const TABS = [
   { to: 'leaderboard', label: 'Leaderboard' },
   { to: 'scorecard', label: 'Scorecard' },
   { to: 'chat', label: 'Chat', smallScreensOnly: true },
+  { to: 'ask', label: 'Ask' },
   { to: 'info', label: 'Match info' },
 ];
 
@@ -107,6 +110,7 @@ export function MatchCentrePage() {
     cycle: state.cycle,
     hasOverduePending,
   });
+  const askFeature = useAsk({ matchId });
   const leaderboardFeature = useLeaderboard({ matchId, enabled: state.status === 'ready', connectionStatus: connection.status, completionKey });
 
   const scorecard = useMemo(() => deriveScorecard(summary, balls), [summary, balls]);
@@ -128,7 +132,7 @@ export function MatchCentrePage() {
     );
   }
 
-  const outletContext = { state, summary, balls, liveFromSeq, scorecard, reload, commentary, retryCommentary, chatFeature, isLargeScreen, predictions, completionKey, leaderboardFeature };
+  const outletContext = { state, summary, balls, liveFromSeq, scorecard, reload, commentary, retryCommentary, chatFeature, isLargeScreen, predictions, completionKey, leaderboardFeature, askFeature };
 
   return (
     <div className="mx-auto w-full max-w-[90rem] px-4 pb-12 pt-4 sm:px-6 sm:pt-6">
@@ -268,6 +272,11 @@ export function ChatTab() {
   const { chatFeature, isLargeScreen } = useMatchOutlet();
   if (isLargeScreen) return <Navigate to=".." relative="path" replace />;
   return <ChatPanel {...chatFeature} variant="tab" />;
+}
+
+export function AskTab() {
+  const { askFeature } = useMatchOutlet();
+  return <AskPanel {...askFeature} />;
 }
 
 export function InfoTab() {
