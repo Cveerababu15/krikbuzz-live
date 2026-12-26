@@ -171,18 +171,19 @@ useMatchCentre(matchId)
 | Event | Behaviour |
 |---|---|
 | close 4404 | "Live updates unavailable"; never retried |
-| close 4400 | usually a `since` ahead of the server (database reset): reload the snapshot over REST, reconnect once; a second 4400 stops |
+| close 4400 | usually a `since` ahead of the server (database reset): reload the snapshot over REST, reconnect once with the new `since` (reconnect requests during the reload wait for it); a second 4400 stops |
 | close 1001 (deploy/restart) | reconnect after 500 ms |
-| any other close | backoff 1 s, 2 s, 4 s, 8 s, then 15 s, ±20% jitter; reset once a message arrives |
+| any other close | backoff 1 s, 2 s, 4 s, 8 s, then 15 s, ±20% jitter; reset once a ball arrives, or when a connection that stayed open for 10 s or more drops (an idle match sends nothing). The server's `{ type: "error" }` note before a 4400/4404/1011 close does **not** count as a healthy connection |
 | browser `offline` | "Offline: waiting for network"; no retries until `online` |
 | browser `online`, tab visible again | reconnect at once (a pending backoff is cancelled) |
 | `stop()` (unmount) | closes the socket; its late events are ignored (generation counter), which also makes React StrictMode's double mount safe |
+| a new connection while one is open or closing | the old socket is detached and closed first, so there is never more than one (e.g. a reconnect requested during the 4400 reload) |
 
-Every reconnect uses `since = lastSeq` from the store, so the server sends exactly the missed balls. The connection pill (`ConnectionStatus`) shows Connecting / Live updates on / Reconnecting in Ns (with "Retry now") / Offline / paused, and is announced politely to screen readers.
+Every reconnect uses `since = lastSeq` from the store, so the server sends exactly the missed balls; balls still queued from the old connection are dropped when a 4400 forces a reload. The connection pill (`ConnectionStatus`) shows Connecting / Live updates on / Reconnecting in Ns (with "Retry now") / Offline / paused. Screen readers hear each change of state once, through a separate live region without the per-second countdown.
 
 **Why the batch flushes on a timer too:** the first version flushed only on `requestAnimationFrame`. A browser test showed that frames don't run in a background tab, so the store, and therefore the `since` used for reconnecting, fell behind the balls already received. The flush now runs on the next frame **or** after 150 ms, whichever comes first; a hook test stubs frames that never fire to keep it that way.
 
-The scorebug updates from each ball's `scoreAfter` (`applyBallToSummary`); target, result and status come from the server summary, fetched again when an innings or cycle changes or an innings may have ended. A fresh summary is reconciled with balls that arrived after it was read.
+The scorebug updates from each ball's `scoreAfter` (`applyBallToSummary`); target, result and status come from the server summary, fetched again when an innings or cycle changes or an innings may have ended. A fresh summary is reconciled with balls that arrived after it was read, and stays marked stale (so it is fetched again) if it predates an innings or cycle change the client has already seen. The "need X runs" line is hidden once the target is reached, until the summary brings the result.
 
 ## Derived scorecard
 
