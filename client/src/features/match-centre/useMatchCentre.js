@@ -121,7 +121,12 @@ export function useMatchCentre(matchId, { createSocket = (options) => new MatchS
         queue = [];
         cancelFlush();
         const snapshot = await loadMatchSnapshot(matchId);
-        dispatch({ type: 'load/success', ...snapshot });
+        const action = { type: 'load/success', ...snapshot };
+        dispatch(action);
+        // The socket reconnects as soon as this resolves, before React renders:
+        // update the ref now so getSince gives the reloaded seq, not the
+        // rejected one (which would be refused again).
+        stateRef.current = matchReducer(stateRef.current, action);
       },
     });
     socketRef.current = socket;

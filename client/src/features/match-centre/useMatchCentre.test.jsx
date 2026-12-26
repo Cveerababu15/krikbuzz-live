@@ -102,6 +102,24 @@ describe('useMatchCentre', () => {
     expect(socket.options.getSince()).toBe(1);
   });
 
+  // Found in the Batch 2 browser checks: the socket reconnects as soon as
+  // onInvalidSince resolves, before React has rendered the reload. getSince
+  // must already give the reloaded seq, or the server rejects it again and
+  // the page stops at "Live updates paused".
+  it('gives the reloaded since straight after the 4400 reload, before any render', async () => {
+    const { socket } = await renderLoaded();
+    const fresh = createInningsBuilder({ startSeq: 1 });
+    const reset = [fresh({ runs: 2 })];
+    api.getMatch.mockResolvedValue(makeSummary({ balls: reset }));
+    api.loadCycleBalls.mockResolvedValue({ balls: reset, cycle: 1, lastSeq: 1 });
+    let sinceAtReconnect;
+    await act(async () => {
+      await socket.options.onInvalidSince();
+      sinceAtReconnect = socket.options.getSince(); // what MatchSocket.connect() reads next
+    });
+    expect(sinceAtReconnect).toBe(1);
+  });
+
   it('reports a missing match as notFound and never opens a socket', async () => {
     api.getMatch.mockRejectedValue({ kind: 'http', status: 404, message: 'Match not found' });
     const sockets = fakeSocketFactory();
