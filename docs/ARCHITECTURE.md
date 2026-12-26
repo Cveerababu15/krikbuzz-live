@@ -34,11 +34,11 @@ Rule: business logic lives only in services, so the REST API and the WebSocket s
 2. `connectDatabase()` connects to Atlas. If the connection fails, the process exits with code 1.
 3. `ensureDemoMatch()` creates the permanent `demo` match if it does not exist yet (idempotent).
 4. `createApp()` builds the Express app, and `http.createServer(app)` the HTTP server.
-5. **Delivery listeners are registered before anything can bowl a ball:** `attachWebSocketServer(httpServer, { deliveryEvents })` (upgrade handler on `/ws`, heartbeat, the `"websocket"` broadcast listener), then `startPredictionSettlement(deliveryEvents)` (the `"predictions"` listener). The singleton simulation manager already publishes to `deliveryEvents`, but nothing simulates yet.
+5. **Delivery listeners are registered before anything can bowl a ball:** `attachWebSocketServer(httpServer, { deliveryEvents, liveMessages })` (upgrade handler on `/ws`, heartbeat, the `"websocket"` ball listener and a live-message listener), then `startPredictionSettlement(deliveryEvents)` (the `"predictions"` listener), then the commentary service's `"commentary"` listener. The singleton simulation manager already publishes to `deliveryEvents`, but nothing simulates yet. The Gemini client is created from the environment and passed to `createApp` (chat moderation, Ask the Match) and to the commentary service.
 6. Shutdown handlers are registered, then `httpServer.listen(PORT)` starts accepting requests.
-7. In the `listen` callback, `runStartupTasks()` runs **without being awaited**: first `reconcilePendingPredictions()` settles predictions whose settlement was missed, then (if `SIMULATOR_ENABLED=true`) `simulationManager.startAutoSimulations()`. A failed reconciliation is logged and retried in the background (3 times, 10 s apart) and never stops the simulation from starting.
+7. In the `listen` callback, `runStartupTasks()` runs **without being awaited**: first `reconcilePendingPredictions()` settles predictions whose settlement was missed, then `reconcileAllCommentary()` writes template lines for balls a previous process left without commentary, then (if `SIMULATOR_ENABLED=true`) `simulationManager.startAutoSimulations()`. A failed reconciliation is logged and retried in the background (3 times, 10 s apart) and never stops the simulation from starting. The commentary sweeper starts too (it only works on matches whose lease this process holds).
 
-**Shutdown** (SIGTERM/SIGINT, once): close the HTTP server → `webSocketServer.close()` (every client gets `1001`; stragglers are cut off after 1 s) → cancel reconciliation retries → `simulationManager.shutdown()` (no new loops; each running loop finishes its current save and releases its lease) → `deliveryEvents.drain(5000)` (lets a running settlement finish) → close the database connection.
+**Shutdown** (SIGTERM/SIGINT, once): close the HTTP server → `webSocketServer.close()` (every client gets `1001`; stragglers are cut off after 1 s) → cancel reconciliation retries → stop the commentary sweeper → `commentary.shutdown()` (cancels retry timers, drops queued AI jobs) → `simulationManager.shutdown()` (no new loops; each running loop finishes its current save and releases its lease) → `deliveryEvents.drain(5000)` (lets a running settlement or commentary write finish) → `commentary.drain(5000)` (the AI job in progress) → `liveMessages.drain(5000)` → close the database connection. Commentary left unfinished is reconciled by the next process.
 
 The server only accepts traffic after the database is reachable, because nearly every feature (scores, ball sequence, replay) depends on stored data.
 
@@ -217,3 +217,39 @@ Workload A spreads the fans over ten future overs; workload B sends every fan's 
 
 ### Scoring and leaderboard
 Exact bucket 10, neighbouring bucket 3, `0-5` against `11+` 0 (`predictionScoring.js`, pure). The leaderboard aggregates stored points of settled predictions; equal points share a rank, more exact predictions then name order a tie. No caching: predictions are few and the query uses `{ match, status }`.
+
+## Fan chat and AI moderation (Module 8)
+
+```
+POST /api/matches/:id/chat ─ requireAuth ─ requireFan ─ validateChatBody ─ postChatMessage
+   match (404) ─▶ rate limit 5 / 10 s (429) ─▶ blocklist (422) ─▶ AI verdict (422 / 503) ─▶ ChatMessage.create
+   ─▶ liveMessages.publish ─▶ WebSocket clients of the match: { type: "chat", ... }
+GET  /api/matches/:id/chat?limit= ─ getChatHistory (latest n, oldest first)
+```
+
+- **REST to send, WebSocket to deliver.** Sending needs a login, validation, a rate limit and an HTTP `422`, which REST already provides. The socket stays read-only and needs no login.
+- **No impersonation:** only `text` is read from the body. The sender is `req.user` and the name is copied from the account.
+- **Rate limit in MongoDB** (`rateLimitService.js`): one document per fan, updated by a single atomic `findOneAndUpdate` pipeline that drops hits older than the window and adds `$$NOW` only if fewer than 5 remain. MongoDB applies updates to one document one at a time, so 10 simultaneous attempts allow exactly 5, across processes too, and the database clock means server clocks don't matter. A TTL index removes idle documents. It is counted before moderation, so rejected messages count.
+- **Fails closed:** if the AI can't decide, the message is refused with `503` rather than shown unmoderated.
+
+## AI commentary and Ask the Match (Module 9)
+
+```
+delivery event ─▶ "commentary" listener ─▶ claim (unique { match, seq })
+                      ordinary ─▶ template ─▶ finish (pending → ready) ─▶ liveMessages ─▶ { type: "commentary" }
+                      notable  ─▶ AI queue (1 at a time, ≤ 3 waiting) ─▶ AI line or template ─▶ finish ─▶ publish
+failure ─▶ one retry after 1 s ─▶ sweeper every 10 s (balls > 20 s without a line) ─▶ startup reconciliation
+GET  /api/matches/:id/commentary?since= ─ getCommentaryPage (pages over balls; stops at the first unresolved one)
+POST /api/matches/:id/ask ─ requireAuth ─ askMatchQuestion
+   404 ─▶ 429 (3 / 30 s) ─▶ complete current-cycle history + completeness check ─▶ facts with ids
+   ─▶ AI picks { answerType, factIds } ─▶ server checks them ─▶ server writes the answer from stored values
+```
+
+- **AI never blocks a ball:** the commentary listener only claims the ball and writes a template or queues a job. AI calls run in a background worker, outside every transaction and every other listener.
+- **One line per ball, never two:** the unique `{ match, seq }` claim plus a finish that only changes a `pending` row. Only the call whose write changed the row publishes. The live worker, the retry, the sweeper and startup reconciliation can therefore race safely.
+- **AI only for notable balls** (wickets, fours, sixes, innings and match ends); every other ball gets a deterministic template. A circuit breaker pauses AI calls after a 429 or 3 failures in a row.
+- **Runtime recovery is in-process:** `createCommentarySweeper` runs on a `setTimeout` chain, reads balls and writes only `commentaries`, so it can't conflict with a delivery transaction. There is no external queue.
+- **Pagination never skips:** the feed walks ball seqs and stops at the first ball that is pending or has no row yet, so `nextSince` never passes an unresolved ball.
+- **Ask is server-written:** the model only routes the question. Every fact ID it picks is checked (it exists, has the right kind and count, comes from one innings where required, names the player the question names), and the sentence is built from stored values with a fixed template. The complete current-cycle history is loaded. If it doesn't add up to the scoreboard, or is over the 1,000-ball safe limit, the question is refused explicitly; history is never truncated.
+
+Details: [AI_INTEGRATION.md](AI_INTEGRATION.md).

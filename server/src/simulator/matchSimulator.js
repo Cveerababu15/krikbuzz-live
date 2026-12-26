@@ -208,5 +208,11 @@ export function createMatchSimulator({
     await releaseHeldLease();
   }
 
-  return { start, stop, tick: () => tick().catch(handleTickError), isRunning: () => running };
+  return {
+    start,
+    stop,
+    tick: () => tick().catch(handleTickError),
+    isRunning: () => running,
+    hasLease: () => Boolean(fence),
+  };
 }

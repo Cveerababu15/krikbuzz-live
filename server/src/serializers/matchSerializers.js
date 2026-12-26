@@ -80,3 +80,18 @@ export function toBallResponse(ball, matchId) {
     createdAt: ball.createdAt,
   };
 }
+
+// The facts about the match that a ball's commentary needs, for the innings the
+// ball belongs to.
+export function toMatchSummary(match, inningsNumber) {
+  const innings = match.innings?.[inningsNumber - 1];
+  return {
+    teamA: match.teamA ?? null,
+    teamB: match.teamB ?? null,
+    oversPerInnings: match.oversPerInnings ?? null,
+    battingTeam: innings?.battingTeam ?? null,
+    bowlingTeam: innings?.bowlingTeam ?? null,
+    target: inningsNumber === 2 && match.innings?.[0] ? calculateTarget(match.innings[0]) : null,
+    result: match.result ?? null,
+  };
+}

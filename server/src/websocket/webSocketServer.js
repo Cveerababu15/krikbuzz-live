@@ -14,6 +14,7 @@ export const CLOSE_CODES = {
 };
 
 const OPEN = 1;
+let serverCount = 0;
 
 function parseRequestUrl(requestUrl) {
   try {
@@ -30,10 +31,11 @@ function rejectUpgrade(socket) {
 
 // Shares the HTTP server's port: only upgrade requests for /ws are accepted.
 // Each connection follows one match: it is replayed every stored ball after
-// `since`, then receives live balls from the delivery events.
+// `since`, then receives live balls from the delivery events, and chat and
+// commentary from the live messages.
 export function attachWebSocketServer(
   httpServer,
-  { deliveryEvents, heartbeatIntervalMs = HEARTBEAT_INTERVAL_MS, subscriptionOptions = {}, logger = console }
+  { deliveryEvents, liveMessages = null, heartbeatIntervalMs = HEARTBEAT_INTERVAL_MS, subscriptionOptions = {}, logger = console }
 ) {
   // Clients only listen, so anything they send is small and ignored.
   const webSocketServer = new WebSocketServer({ noServer: true, maxPayload: 1024 });
@@ -143,6 +145,22 @@ export function attachWebSocketServer(
     }
   }
 
+  // Chat messages and commentary lines go to every client of the match,
+  // including clients still replaying balls.
+  function broadcastMessage({ matchId, message }) {
+    const subscriptions = subscriptionsByMatch.get(matchId);
+    if (!subscriptions) {
+      return;
+    }
+    for (const subscription of subscriptions) {
+      try {
+        subscription.sendMessage(message);
+      } catch (error) {
+        logger.error('[websocket] message to a client failed:', error.message);
+      }
+    }
+  }
+
   // A client that did not answer the previous ping is gone (or frozen).
   const heartbeat = setInterval(() => {
     for (const socket of webSocketServer.clients) {
@@ -158,6 +176,9 @@ export function attachWebSocketServer(
 
   httpServer.on('upgrade', onUpgrade);
   const removeListener = deliveryEvents.onDelivery('websocket', broadcast);
+  // Named per server, so two servers in one process (tests) never replace each other.
+  serverCount += 1;
+  const removeMessageListener = liveMessages ? liveMessages.on(`websocket-${serverCount}`, broadcastMessage) : () => {};
 
   // Tells every client the server is going away (1001); clients reconnect with
   // since=<last seq> to the next instance. Clients still open after
@@ -166,6 +187,7 @@ export function attachWebSocketServer(
     closing = true;
     clearInterval(heartbeat);
     removeListener();
+    removeMessageListener();
     httpServer.off('upgrade', onUpgrade);
     const clients = [...webSocketServer.clients];
     await Promise.all(

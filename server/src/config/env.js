@@ -15,6 +15,12 @@ export const config = {
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || '7d',
   clientOrigins: parseOriginList(process.env.CLIENT_ORIGIN || 'http://localhost:5173'),
   geminiApiKey: process.env.GEMINI_API_KEY || '',
+  // Any generateContent model with structured output; see docs/AI_INTEGRATION.md.
+  geminiModel: process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
+  // Optional, for example "minimal". Left unset, the model's default is used.
+  geminiThinkingLevel: process.env.GEMINI_THINKING_LEVEL || '',
+  // Only the exact value "false" turns AI commentary off (every line is then a template).
+  commentaryAiEnabled: process.env.COMMENTARY_AI_ENABLED !== 'false',
   // Only the exact value "true" starts simulations automatically at startup.
   simulatorEnabled: process.env.SIMULATOR_ENABLED === 'true',
 };

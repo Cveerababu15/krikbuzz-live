@@ -320,10 +320,136 @@ curl.exe -X POST http://localhost:5000/api/matches/demo/predictions -H "Authoriz
 
 ## WebSocket
 
-Live balls: `/ws?matchId=<id>&since=<seq>`. See [WEBSOCKET_FLOW.md](WEBSOCKET_FLOW.md) for messages, close codes and the replay guarantees.
+Live balls, chat messages and commentary lines: `/ws?matchId=<id>&since=<seq>`. See [WEBSOCKET_FLOW.md](WEBSOCKET_FLOW.md) for messages, close codes and the replay guarantees.
 
 ---
 
-## Pending
+## Fan chat
 
-Chat and Ask the Match endpoints will be added here as each module is built.
+### `POST /api/matches/:id/chat` (fan only)
+
+Header `Authorization: Bearer <token>` of a **fan** account. Body:
+
+```json
+{ "text": "What a shot!" }
+```
+
+Only `text` is read. Any `user`, `userId` or `name` in the body is ignored: the sender is always the logged-in user, and the display name is copied from the account. `text` must be a string; control characters are removed, whitespace is collapsed, and 1 to 280 characters must remain.
+
+Checks run in this order: authentication (401/403) → validation (400) → match exists (404) → **rate limit, 5 messages per 10 s per fan** (429) → moderation (422 or 503) → stored → sent to WebSocket clients.
+
+**201 Created**
+```json
+{
+  "message": {
+    "id": "6780…", "matchId": "demo",
+    "user": { "id": "6771…", "name": "Asha" },
+    "text": "What a shot!", "createdAt": "2026-12-26T10:00:00.000Z"
+  }
+}
+```
+
+The same object is pushed to every WebSocket client of the match as `{ "type": "chat", ... }`.
+
+| Status | Body | When |
+|---|---|---|
+| `400` | `{ "error": "Validation failed", "details": [...] }` | `text` missing, not a string, empty, or over 280 characters |
+| `401` / `403` | `Authentication required` / `Fan access required` | No token, bad token, or an admin account |
+| `404` | `{ "error": "Match not found" }` | Unknown match |
+| `422` | `{ "error": "Message rejected by moderation" }` | Abusive (blocklist or AI) |
+| `429` | `{ "error": "Too many chat messages; slow down", "retryAfterSeconds": 4 }` plus a `Retry-After` header | A sixth attempt within 10 s. Rejected messages count too. |
+| `503` | `{ "error": "Chat moderation is temporarily unavailable" }` | The AI timed out, is rate-limited, is down or not configured. The message is not stored. |
+
+### `GET /api/matches/:id/chat?limit=<n>` (public)
+
+The latest `limit` approved messages (1 to 100, default 50), **oldest first**. Clients load this when they connect or reconnect, because chat is not replayed over the WebSocket.
+
+```json
+{ "matchId": "demo", "messages": [ { "id": "…", "matchId": "demo", "user": { "id": "…", "name": "Asha" }, "text": "…", "createdAt": "…" } ] }
+```
+
+**Errors:** `400` for an invalid `limit`, `404` for an unknown match.
+
+---
+
+## Commentary
+
+### `GET /api/matches/:id/commentary?since=<seq>&limit=<n>` (public)
+
+Commentary lines of the match's **current cycle**, one per ball, after `since`. `since` follows the same rules as `GET /balls` (digits, at most the latest seq, default 0). `limit` (1 to 500, default 200) counts **balls** scanned.
+
+**200 OK**
+```json
+{
+  "matchId": "demo",
+  "cycle": 3,
+  "commentary": [{ "seq": 101, "text": "5.3 Vikram Nair to Karthik Raman, FOUR. 47/2", "source": "template", "createdAt": "…" }],
+  "nextSince": 101,
+  "pendingSeq": 102,
+  "latestSeq": 103,
+  "hasMore": true
+}
+```
+
+**The cursor never moves past a ball whose line isn't ready.** The server goes through the balls after `since` in order and stops at the first one that is **pending** (claimed, still being written) or has **no row yet** (for example a ball committed a moment ago). A ball like that is never treated as permanently missing: the live path, the retry and the recovery sweeper guarantee every ball gets a line. Ready lines after it are held back until it resolves.
+
+| Field | Meaning |
+|---|---|
+| `nextSince` | The `since` to use next: the last seq of the continuous run of ready lines (unchanged if the first ball is unresolved) |
+| `pendingSeq` | The first unresolved ball, or `null` |
+| `latestSeq` | The newest committed ball |
+| `hasMore` | `true` if a ball is unresolved or the page was full |
+| `cycle` | The cycle the lines belong to. A `since` from an earlier cycle starts at the current one. |
+
+`source` is `"ai"` (notable balls) or `"template"`. Example: with 101 ready, 102 pending and 103 ready, `since=100` returns `[101]` with `nextSince: 101` and `pendingSeq: 102`. Once 102 is ready, `since=101` returns `[102, 103]`.
+
+**Client flow:** open the WebSocket first, then page from the same `since` using `nextSince`. Fetch again at once if the page was full. If `pendingSeq` is set, retry after about 2 s, or sooner when a live `commentary` message for it arrives. Remove duplicates by `seq`, because a line can arrive live and in a page.
+
+**Errors:** `400` for an invalid `since` or `limit`, `404` for an unknown match.
+
+---
+
+## Ask the Match
+
+### `POST /api/matches/:id/ask` (any logged-in user)
+
+Header `Authorization: Bearer <token>`. Body `{ "question": "How many has Raman scored?" }`: a string of 1 to 300 characters after control characters are removed. **Rate limit: 3 questions per 30 s per user.**
+
+The answer is built by the server from stored data only; the AI only picks an answer type and the fact IDs. See [AI_INTEGRATION.md](AI_INTEGRATION.md#ask-the-match-askservicejs-matchfactsjs).
+
+**200 OK, answered**
+```json
+{
+  "matchId": "demo",
+  "question": "How many has Raman scored?",
+  "answered": true,
+  "answerType": "batter_stats",
+  "answer": "Karthik Raman: 54 off 38 balls, 6 fours, 2 sixes, not out.",
+  "facts": [{ "id": "bat.2.karthik-raman", "kind": "batter", "text": "Karthik Raman (innings 2) 54 off 38, 6x4 2x6, not out" }]
+}
+```
+
+**200 OK, refused**
+```json
+{
+  "matchId": "demo",
+  "question": "Did Raman dominate the bowling?",
+  "answered": false,
+  "answerType": null,
+  "answer": "I can't answer that from this match's data.",
+  "reason": "insufficient_data",
+  "facts": []
+}
+```
+
+The supported `answerType` values are `match_status`, `score`, `chase`, `result`, `batter_stats`, `bowler_stats`, `fall_of_wickets`, `extras`, `over_summary`, `ball_event`, `top_scorer` and `best_bowling`.
+
+| `reason` | When |
+|---|---|
+| `insufficient_data` | The database doesn't hold the answer (opinions, predictions, the toss, career records, earlier cycles…) |
+| `unsupported_question` | The question needs an answer type that isn't supported |
+| `invalid_selection` | The AI picked facts that fail the server's checks, or its answer was malformed |
+| `incomplete_history` | The stored balls don't add up to the stored scoreboard |
+| `history_too_large` | The current cycle has more than 1,000 balls (the safe limit; history is never truncated) |
+
+**Errors:** `400` invalid question, `401` no or bad token, `404` unknown match, `429` `{ "error": "Too many questions; try again shortly", "retryAfterSeconds": n }`, `503` `{ "error": "Ask the Match is temporarily unavailable" }` (the AI timed out, is rate-limited, is down or not configured).

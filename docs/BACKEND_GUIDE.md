@@ -15,7 +15,10 @@
 | `JWT_SECRET` | **yes** | Secret used to sign login tokens |
 | `JWT_EXPIRES_IN` | no (default `7d`) | Token lifetime |
 | `CLIENT_ORIGIN` | no | Comma-separated frontend origins allowed by CORS |
-| `GEMINI_API_KEY` | from AI module | Gemini API key |
+| `GEMINI_API_KEY` | no (AI features degrade without it) | Gemini API key. Without it chat and Ask the Match answer `503` and commentary uses templates. |
+| `GEMINI_MODEL` | no (default `gemini-3.5-flash-lite`) | Gemini model with structured output; chosen from live tests (see AI_INTEGRATION.md) |
+| `GEMINI_THINKING_LEVEL` | no | Optional thinking level, e.g. `minimal` |
+| `COMMENTARY_AI_ENABLED` | no (default `true`) | `false` uses template commentary for every ball |
 | `SIMULATOR_ENABLED` | no (default off) | Only the exact value `true` starts the demo simulator automatically. Keep it `false` locally; **production must set `true`**. The admin simulate endpoint works either way. |
 | `ADMIN_NAME`, `ADMIN_EMAIL`, `ADMIN_PASSWORD` | only for `create-admin` | Credentials for the admin account the script creates |
 
@@ -353,3 +356,69 @@ Read the match and its last ball, group pending predictions by `(cycle, innings,
 ### Startup tasks
 
 `runStartupTasks` runs in the `listen` callback: reconciliation first, then `startAutomaticSimulation`. If reconciliation throws or any match fails, it is logged, retried up to 3 times 10 s apart (`unref`'d timer), and the simulation still starts. `cancel()` (called at shutdown) stops retries and, if reconciliation is still running, stops the simulation from starting.
+
+## Fan chat and AI moderation (Module 8)
+
+### Files
+
+| File | Responsibility |
+|---|---|
+| `src/models/ChatMessage.js` | Approved messages; index `{ match, createdAt: -1, _id: -1 }` |
+| `src/models/RateLimit.js` | One document per scope and user; TTL on `expiresAt` |
+| `src/services/rateLimitService.js` | `consumeRateLimit(rule, userId)` → `{ allowed, retryAfterSeconds }` (one atomic pipeline upsert); `assertWithinRateLimit` throws 429; `CHAT_RATE_LIMIT` (5 / 10 s), `ASK_RATE_LIMIT` (3 / 30 s) |
+| `src/services/moderationService.js` | `containsBlockedWord(text)`; `createModerator({ ai })` → `moderate(text)` → `{ verdict: allowed / rejected / unavailable, category, source }` |
+| `src/services/chatService.js` | `postChatMessage({ user, publicId, text, moderator, liveMessages })`, `getChatHistory(publicId, limit)` |
+| `src/validators/chatValidators.js` | `validateChatBody` (only `text`; cleaned; 1–280), `validateChatHistoryQuery` (limit 1–100) |
+| `src/serializers/chatSerializers.js` | `toChatMessageResponse`: id, matchId, user `{ id, name }`, text, createdAt |
+| `src/controllers/chatController.js` | `sendChatMessage`, `getMatchChat` (AI client and live messages from `req.app.locals`) |
+| `src/events/eventChannel.js` | `createEventChannel({ label, logger })` → `{ on, publish, drain }`; `deliveryEvents` is now built on it |
+| `src/events/liveMessages.js` | `createLiveMessages()` and the server's `liveMessages` instance (chat and commentary for WebSocket clients) |
+| `src/ai/geminiClient.js` | `createGeminiClient({ apiKey, model, thinkingLevel, fetchImpl })` → `{ available, generateJson(...) }`; `AiError` with `kind` |
+
+Changes to existing files:
+- `app.js`: `createApp({ clientOrigins, ai, liveMessages })` stores both in `app.locals`; without `ai`, an unconfigured client (AI features answer `503`).
+- `matchRoutes.js`: the four new routes.
+- `errorHandler.js`: an `ApiError` with `retryAfterSeconds` adds it to the body and sends a `Retry-After` header.
+- `webSocketServer.js`: optional `liveMessages`; `broadcastMessage` calls each subscription's `sendMessage`.
+- `matchSubscription.js`: `sendMessage(message)` (no seq logic; slow-client limit).
+- `env.js` and `.env.example`: the AI settings.
+
+### Sending a message
+1. `requireAuth` → `requireFan` → `validateChatBody`.
+2. `findMatchByPublicId` (404) → `assertWithinRateLimit(CHAT_RATE_LIMIT)` (429).
+3. `moderate(text)`: blocklist, then the AI (`422` rejected, `503` unavailable).
+4. `ChatMessage.create` with `req.user._id` and `req.user.name` → `liveMessages.publish({ matchId, message: { type: "chat", ... } })` → 201.
+
+## AI commentary and Ask the Match (Module 9)
+
+### Files
+
+| File | Responsibility |
+|---|---|
+| `src/models/Commentary.js` | Unique `{ match, seq }`; `{ match, status, claimedAt }` |
+| `src/services/commentaryTemplates.js` | Pure: `isNotableDelivery(event)`, `describeOutcome(ball)`, `templateLine(event)` |
+| `src/services/commentaryStore.js` | `claimBall`, `finishBall` (pending → ready, true only if this call did it), `resolveWithTemplate` (any state → ready), `toCommentaryMessage` |
+| `src/services/commentaryService.js` | `createCommentaryService({ ai, liveMessages, aiEnabled, ... })` → `{ handleDelivery, shutdown, drain }`: the live path, AI queue, circuit breaker, one retry; `acceptAiLine` |
+| `src/services/commentaryRecovery.js` | `reconcileMatchCommentary`, `reconcileAllCommentary` (startup), `createCommentarySweeper({ listMatchIds, liveMessages })` (runtime) |
+| `src/services/commentaryFeed.js` | `getCommentaryPage(publicId, { since, limit })` |
+| `src/services/matchFacts.js` | Pure: `checkHistoryComplete(match, balls)`, `buildMatchFacts(match, balls)` |
+| `src/services/askService.js` | `ANSWER_TYPES`, `constructAnswer(selection, facts, question)`, `askMatchQuestion(...)` |
+| `src/validators/commentaryValidators.js`, `src/validators/askValidators.js` | Query and body validation |
+| `src/controllers/aiController.js` | `askMatch`, `getMatchCommentary` |
+
+Changes to existing files:
+- `deliveryEvents.js`: events also carry a `match` summary (teams, batting/bowling side, overs, target, result) from `toMatchSummary` in `matchSerializers.js`.
+- `matchSimulator.js`: `hasLease()`.
+- `simulationManager.js`: `leasedMatchIds()`.
+- `server.js`: wiring, startup reconciliation, shutdown order.
+
+The scoring engine, `recordDelivery` and the delivery validator are unchanged.
+
+### One committed ball
+1. `handleDelivery(event)`: `claimBall` (duplicate key → stop).
+2. Ordinary ball (or AI off) → `finishBall` with `templateLine` → publish if it wrote.
+3. Notable ball → queue. The worker calls the AI (4 s), checks the line with `acceptAiLine`, and finishes with the AI line or the template.
+4. A database error → `scheduleRetry` (1 s, `resolveWithTemplate`). If that fails too, the sweeper finishes the ball after 20 s.
+
+### One question
+`askMatchQuestion` → 404 → 429 → count and load the current cycle's balls (refuse above 1,000) → `checkHistoryComplete` (refuse) → `buildMatchFacts` → AI `{ answerType, factIds }` (503 if unavailable) → `constructAnswer`.
