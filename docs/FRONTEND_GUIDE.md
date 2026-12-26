@@ -1,6 +1,6 @@
 # Frontend Guide
 
-**Status:** Batch 1 is done: foundation, themes, authentication, dashboard, live match centre and WebSocket live updates. Batch 2 (predictions, fan chat, AI commentary, Ask the Match) and Batch 3 (polish) have not started.
+**Status:** Batch 1 is done: foundation, themes, authentication, dashboard, live match centre and WebSocket live updates. Batch 2 is in progress: the live event foundation and **F7 AI commentary** are done; F6 fan chat, F4 predictions, F5 leaderboard and F8 Ask the Match are next. Batch 3 (polish) has not started.
 
 The client lives in `client/`. It is a single-page React app built with Vite and served as static files (Vercel). It talks to the backend only through the documented REST API and the `/ws` WebSocket; nothing in the backend was changed for it.
 
@@ -59,10 +59,12 @@ client/
     ├── config/env.js          VITE_* variables, config error detection
     ├── api/                   client.js (axios), errors.js (ApiError), auth.js, matches.js
     ├── live/matchSocket.js    native WebSocket client (no React)
+    ├── live/liveEvents.js     typed event bus for chat and commentary messages
     ├── features/
     │   ├── auth/              AuthProvider, tokenStorage, RouteGuards, LogoutRoute, Login/Signup pages
     │   ├── theme/             ThemeProvider, themeStorage
     │   ├── matches/           DashboardPage, FeaturedMatch, MatchRow, useMatchList
+    │   ├── commentary/        useCommentary, commentaryStore (reducer + selectors), CommentaryFeed, AiBadge
     │   ├── match-centre/      MatchCentrePage + tabs, useMatchCentre, matchStore (reducer),
     │   │                      cricket.js and scorecard.js (pure rules), components/
     │   ├── account/           AccountPage (protected)
@@ -164,6 +166,7 @@ useMatchCentre(matchId)
               seq >  lastSeq+1 → gapDetected → socket.reconnectNow() from lastSeq
   5. innings/cycle change or innings end → summary marked stale → GET /api/matches (at most every 2 s)
   6. after every reconnect → GET /api/matches (REST recovery)
+  7. chat / commentary messages → liveEvents.emit → subscribers (Batch 2 feature hooks)
 ```
 
 **`matchSocket.js`** (no React) owns the connection:
@@ -183,7 +186,40 @@ Every reconnect uses `since = lastSeq` from the store, so the server sends exact
 
 **Why the batch flushes on a timer too:** the first version flushed only on `requestAnimationFrame`. A browser test showed that frames don't run in a background tab, so the store, and therefore the `since` used for reconnecting, fell behind the balls already received. The flush now runs on the next frame **or** after 150 ms, whichever comes first; a hook test stubs frames that never fire to keep it that way.
 
+### Live events (Batch 2 foundation)
+
+`useMatchCentre` also returns `subscribe(type, handler)` and `reconnectCount`:
+
+- **`subscribe('chat' | 'commentary', handler)`** returns an unsubscribe function. Messages for the current match are delivered once to each subscriber, as soon as they arrive (not batched like balls, and never mixed into the ball sequence). An unknown type throws. A handler that unsubscribes, or whose component unmounts, is never called again, even mid-delivery; a throwing handler is logged and doesn't stop the others. The bus is `live/liveEvents.js`; there is one per match centre, and `subscribe` keeps the same identity across renders.
+- **`reconnectCount`** goes up after every successful reconnection (not the first connection).
+- Nothing is fetched for chat or commentary inside `useMatchCentre`. The dashboard's featured match uses the same hook but subscribes to nothing, so it makes no extra requests (a test checks this).
+- Batch 2 feature hooks run once in `MatchCentrePage` and are handed to the tabs through the outlet context, so switching tabs keeps their state.
+
 The scorebug updates from each ball's `scoreAfter` (`applyBallToSummary`); target, result and status come from the server summary, fetched again when an innings or cycle changes or an innings may have ended. A fresh summary is reconciled with balls that arrived after it was read, and stays marked stale (so it is fetched again) if it predates an innings or cycle change the client has already seen. The "need X runs" line is hidden once the target is reached, until the summary brings the result.
+
+## AI commentary (F7)
+
+Shown in the **Live** tab, above the ball-by-ball timeline, and inside each over's ball-by-ball list.
+
+**Data:** `GET /api/matches/:id/commentary?since=&limit=500` returns the current cycle's lines (`{ seq, text, source, createdAt }`), `cycle`, `nextSince`, `pendingSeq`, `latestSeq` and `hasMore`. The server pages over balls and stops at the first ball whose line isn't ready (`pendingSeq`). Live `commentary` WebSocket messages (`{ seq, text, source }`, no cycle) can arrive out of order, before their ball, and are not replayed after a reconnect.
+
+**Store (`commentaryStore.js`):** lines are kept by `seq` (seqs never repeat across cycles). A REST page from a newer cycle replaces everything; a late page from an older cycle is ignored; the cursor never moves backwards. A live line identical to one already stored changes nothing.
+
+**Hook (`useCommentary.js`):**
+
+| Trigger | What happens |
+|---|---|
+| match centre ready | load from `since=0` (the server starts at the current cycle), following `nextSince` while `hasMore` and no ball is pending |
+| a ball is pending | retry from the cursor after ~2 s (10 s after 15 tries on the same ball; no request while the tab is hidden) |
+| live line for the pending ball | fetch at once instead of waiting |
+| live connection comes up (first open or reconnect) | fetch from the cursor: lines written while the socket wasn't delivering are not replayed |
+| match moves to a new cycle | fetch from the cursor; the server answers with the new cycle and the store starts afresh |
+
+Only one request runs at a time; a trigger during a request queues exactly one follow-up. The request cursor and the pending ball are tracked in the hook as pages arrive, so a follow-up never uses a stale cursor from the last render.
+
+**Why "connection comes up" and not only `reconnectCount`:** a browser test blocked the socket's **first** connection for about 10 s. The history loaded at once, the socket's first open replayed the missed balls, but their commentary was never fetched (a first open isn't a reconnect, and lines aren't replayed). The same gap exists in normal use, just shorter, so the hook resynchronises every time the connection status turns live.
+
+**UI (`CommentaryFeed.jsx`):** newest first, each line with its ball chip and over number; only lines whose ball is in the current timeline are shown, so an early line waits for its ball and older-cycle lines never appear. AI lines carry an **AI** label (with "AI-generated commentary" for screen readers); template lines have none. 10 lines first, "Show more commentary" adds 20. States: loading skeleton, "No commentary yet", "Writing commentary for 12.3…" for a pending ball, an error with "Try again" for a failed first load, and a small "Reload commentary" link if a later refresh fails. The feed is **not** a live region: the scorebug already announces each ball, so lines aren't read twice. In the over's ball-by-ball list, a ball's commentary line replaces the generated description when it exists.
 
 ## Derived scorecard
 
@@ -233,13 +269,14 @@ Skip link; landmarks (`header`, `nav`, `main`, `aside`, `footer`); one `h1` per 
 - `vercel.json` rewrites every path to `/index.html` (deep links such as `/matches/demo/scorecard` work; real files are served first) and sets security headers: a CSP that allows connections only to the app and the Render backend (`https://` and `wss://`), `nosniff`, a referrer policy and a permissions policy. **If the backend URL changes, update `connect-src` in `vercel.json` too.** Hashed assets are cached for a year.
 - **Backend change needed (configuration only):** add the Vercel origin to `CLIENT_ORIGIN` on Render (comma-separated, keep `http://localhost:5173`). Until then the deployed frontend's requests are blocked by CORS. Vercel preview URLs change per deployment, so previews can't call the API unless their origin is added too.
 
-## Known limitations and backend gaps (Batch 1)
+## Known limitations and backend gaps
 
 | Limitation | Impact | Handling / proposal |
 |---|---|---|
 | No single-match endpoint | the match centre reads the whole list (≤ 100 matches) | acceptable at this size; a `GET /api/matches/:id` would be a small backend addition if the list grows |
 | No scorecard endpoint | figures are derived client-side | same rules as the server, checked against server totals, hidden when they disagree |
 | No striker information | can't show who is on strike | not shown |
-| No GET for a fan's own predictions | Batch 2 (predictions) | to be decided before F4; proposal: `GET /api/matches/:id/predictions/me` |
+| No GET for a fan's own predictions | Batch 2 (predictions) | resolved: `GET /api/matches/:id/predictions/me` was added in PR #9 |
 | Production simulator looked idle during development (lastSeq stayed at 33) | no live balls on production | set `SIMULATOR_ENABLED=true` on Render or start it from `/admin` |
-| Bundle 456 KB (144 KB gzipped) in one chunk | first load | route-level code splitting is planned for Batch 3 |
+| Bundle 465 KB (147 KB gzipped) in one chunk | first load | route-level code splitting is planned for Batch 3 |
+| Commentary from the local backend is template-only without a Gemini key | the AI label was verified in component tests, not with live AI lines | check with a key before release |

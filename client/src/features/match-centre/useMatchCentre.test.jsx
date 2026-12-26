@@ -130,4 +130,74 @@ describe('useMatchCentre', () => {
     expect(hook.result.current.state.lastSeq).toBe(1);
     expect(socket.reconnectNow).not.toHaveBeenCalled();
   });
+
+  // Batch 2 foundation: chat and commentary events and the reconnect counter.
+  it('delivers chat and commentary messages to their subscribers, once each, without touching balls', async () => {
+    const { hook, socket } = await renderLoaded();
+    const onCommentary = vi.fn();
+    const onCommentaryToo = vi.fn();
+    const onChat = vi.fn();
+    act(() => {
+      hook.result.current.subscribe('commentary', onCommentary);
+      hook.result.current.subscribe('commentary', onCommentaryToo);
+      hook.result.current.subscribe('chat', onChat);
+    });
+    const line = { type: 'commentary', matchId: 'demo', seq: 3, text: 'Dot ball.', source: 'template' };
+    const message = { type: 'chat', matchId: 'DEMO', id: 'c1', user: { id: 'u', name: 'Asha' }, text: 'hi', createdAt: 'x' };
+    act(() => {
+      socket.options.onMessage(line);
+      socket.options.onMessage(message);
+    });
+    expect(onCommentary).toHaveBeenCalledTimes(1);
+    expect(onCommentary).toHaveBeenCalledWith(line);
+    expect(onCommentaryToo).toHaveBeenCalledTimes(1);
+    expect(onChat).toHaveBeenCalledTimes(1);
+    expect(onChat).toHaveBeenCalledWith(message);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(hook.result.current.state.lastSeq).toBe(3);
+    expect(hook.result.current.state.balls).toHaveLength(3);
+  });
+
+  it('does not deliver events for another match, or after unsubscribing', async () => {
+    const { hook, socket } = await renderLoaded();
+    const handler = vi.fn();
+    let unsubscribe;
+    act(() => {
+      unsubscribe = hook.result.current.subscribe('commentary', handler);
+    });
+    act(() => socket.options.onMessage({ type: 'commentary', matchId: 'other', seq: 9, text: 'x', source: 'ai' }));
+    expect(handler).not.toHaveBeenCalled();
+    act(() => unsubscribe());
+    act(() => socket.options.onMessage({ type: 'commentary', matchId: 'demo', seq: 4, text: 'x', source: 'ai' }));
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it('keeps processing balls in sequence alongside subscribed events', async () => {
+    const { hook, socket } = await renderLoaded();
+    act(() => hook.result.current.subscribe('commentary', () => {}));
+    act(() => {
+      socket.options.onMessage({ type: 'commentary', matchId: 'demo', seq: 4, text: 'early line', source: 'ai' });
+      socket.options.onMessage({ type: 'ball', ...bowl({ runs: 4 }) });
+      socket.options.onMessage({ type: 'ball', ...bowl({ runs: 1 }) });
+    });
+    await waitFor(() => expect(hook.result.current.state.lastSeq).toBe(5));
+    expect(hook.result.current.state.summary.innings[0].runs).toBe(10);
+  });
+
+  it('counts successful reconnections, starting at zero', async () => {
+    const { hook, socket } = await renderLoaded();
+    expect(hook.result.current.reconnectCount).toBe(0);
+    act(() => socket.options.onReconnected());
+    expect(hook.result.current.reconnectCount).toBe(1);
+    act(() => socket.options.onReconnected());
+    expect(hook.result.current.reconnectCount).toBe(2);
+  });
+
+  it('keeps the same subscribe function across renders', async () => {
+    const { hook, socket } = await renderLoaded();
+    const first = hook.result.current.subscribe;
+    act(() => socket.options.onMessage({ type: 'ball', ...bowl() }));
+    await waitFor(() => expect(hook.result.current.state.lastSeq).toBe(4));
+    expect(hook.result.current.subscribe).toBe(first);
+  });
 });

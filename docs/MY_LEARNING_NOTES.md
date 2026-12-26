@@ -567,3 +567,31 @@ The backend gives a 7-day JWT and has no `/me` or refresh endpoint, so the token
 | Where is the token stored, and is that safe? | `localStorage`, because the backend uses bearer tokens. React escaping, no raw HTML, and a strict CSP reduce the XSS risk. |
 | What happens on a phone at 320 px? | Everything fits (checked automatically at 7 widths × 2 themes); the tab bar sticks under the header with a mini score. |
 | How do you respect reduced motion? | A media query turns animations and transitions off; changes are still visible through colour and text. |
+
+## Batch 2: live events and AI commentary
+
+### One socket, many listeners
+The match centre already has one WebSocket for balls. Chat and commentary messages arrive on the same socket, so instead of opening more connections, `useMatchCentre` hands those messages to a tiny event bus. A feature hook calls `subscribe('commentary', handler)` and gets an unsubscribe function back. When its component unmounts it unsubscribes, and the bus guarantees that handler is never called again. The dashboard uses the same hook but subscribes to nothing, so it never pays for chat or commentary.
+
+### Commentary is keyed by ball seq
+Every commentary line belongs to one ball, and ball seqs never repeat, even across demo cycles. So the store is just "seq → line". That makes the awkward cases easy:
+- a line that arrives before its ball is stored and shown once the ball appears;
+- lines that arrive out of order slot into place;
+- the same line from REST and from the WebSocket is still one entry;
+- an old cycle's line can never be shown, because the feed only shows lines whose ball is in the current timeline.
+
+### Pending lines
+AI lines take a moment to write. The REST feed stops at the first ball whose line isn't ready and says so (`pendingSeq`), so the cursor never skips a line. The client retries about every 2 seconds, and if the live line for that ball arrives first, it fetches immediately instead of waiting.
+
+### The bug a browser test found
+Lines are not replayed over the WebSocket, so anything written while the socket isn't delivering has to be fetched. The first version only fetched after a *reconnect*. A browser test blocked the socket's very *first* connection for 10 seconds: the history loaded straight away, the socket later replayed the missed balls, but their commentary never came (13 lines missing). A first connection isn't a reconnect. The fix: fetch from the cursor every time the connection comes up, first time included. The same gap existed in normal use too, just for a split second.
+
+### Likely walkthrough questions
+| Question | Short answer |
+|---|---|
+| Why not open a second WebSocket for chat and commentary? | One connection already carries them; a typed event bus fans them out to the features that care. |
+| How do you avoid duplicate commentary? | Lines are stored by ball seq; a second copy of the same line changes nothing. |
+| What if a line arrives before its ball? | It's stored, and shown when the ball appears in the timeline. |
+| Can old-cycle commentary show up? | No: only lines whose ball is in the current timeline are shown, and a newer-cycle page resets the store. |
+| How is the AI line marked? | An "AI" label (and "AI-generated commentary" for screen readers); template lines have no label. |
+| Why isn't the commentary feed a live region? | The scorebug already announces each ball; announcing every line too would be noise. |
