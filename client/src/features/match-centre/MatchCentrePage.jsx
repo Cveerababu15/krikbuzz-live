@@ -17,6 +17,8 @@ import { ArrowLeftIcon } from '../../components/icons/index.jsx';
 import { teamCode } from '../../lib/format.js';
 import { cx } from '../../lib/cx.js';
 import { usePageTitle } from '../../hooks/usePageTitle.js';
+import { useCommentary } from '../commentary/useCommentary.js';
+import { CommentaryFeed } from '../commentary/CommentaryFeed.jsx';
 
 const TABS = [
   { to: '', label: 'Live', end: true },
@@ -66,8 +68,16 @@ function MatchCentreSkeleton() {
 
 export function MatchCentrePage() {
   const { matchId } = useParams();
-  const { state, connection, reload, reconnectNow } = useMatchCentre(matchId);
+  const { state, connection, reload, reconnectNow, subscribe } = useMatchCentre(matchId);
   const { summary, balls, liveFromSeq } = state;
+  // Batch 2 feature hooks live here, once per page, so switching tabs keeps their state.
+  const { commentary, retry: retryCommentary } = useCommentary({
+    matchId,
+    enabled: state.status === 'ready',
+    subscribe,
+    connectionStatus: connection.status,
+    matchCycle: state.cycle,
+  });
 
   const scorecard = useMemo(() => deriveScorecard(summary, balls), [summary, balls]);
   const thisOver = useMemo(() => currentOverBalls(balls), [balls]);
@@ -88,7 +98,7 @@ export function MatchCentrePage() {
     );
   }
 
-  const outletContext = { state, summary, balls, liveFromSeq, scorecard, reload };
+  const outletContext = { state, summary, balls, liveFromSeq, scorecard, reload, commentary, retryCommentary };
 
   return (
     <div className="mx-auto w-full max-w-[90rem] px-4 pb-12 pt-4 sm:px-6 sm:pt-6">
@@ -168,7 +178,7 @@ function useMatchOutlet() {
 }
 
 export function LiveTab() {
-  const { summary, balls, liveFromSeq } = useMatchOutlet();
+  const { summary, balls, liveFromSeq, commentary, retryCommentary } = useMatchOutlet();
   if (balls.length === 0) {
     return (
       <EmptyState title={summary.status === 'scheduled' ? 'Match not started' : 'No balls yet this cycle'}>
@@ -177,12 +187,15 @@ export function LiveTab() {
     );
   }
   return (
-    <section aria-labelledby="timeline-heading" className="grid gap-3">
-      <SectionHeading id="timeline-heading" aside={`${balls.length} deliveries`}>
-        Ball by ball
-      </SectionHeading>
-      <OverTimeline balls={balls} summary={summary} liveFromSeq={liveFromSeq} />
-    </section>
+    <div className="grid gap-8">
+      <CommentaryFeed commentary={commentary} balls={balls} liveFromSeq={liveFromSeq} onRetry={retryCommentary} />
+      <section aria-labelledby="timeline-heading" className="grid gap-3">
+        <SectionHeading id="timeline-heading" aside={`${balls.length} deliveries`}>
+          Ball by ball
+        </SectionHeading>
+        <OverTimeline balls={balls} summary={summary} liveFromSeq={liveFromSeq} commentaryBySeq={commentary.lines} />
+      </section>
+    </div>
   );
 }
 

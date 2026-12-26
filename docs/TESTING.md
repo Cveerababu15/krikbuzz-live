@@ -264,7 +264,7 @@ npm test
 npm run lint
 ```
 
-**Latest run (2026-12-26, after the PR #8 review fixes): 15 files, 191 tests, 191 passed, 0 failed.** ESLint: no problems. `npm run build`: succeeds. Before the review: 178 tests, all passing.
+**Latest run (2026-12-26, Batch 2 foundation + F7 commentary): 20 files, 236 tests, 236 passed, 0 failed** (3 full runs in a row). ESLint: no problems. `npm run build`: succeeds (JS 465 KB, 147 KB gzipped). Before Batch 2: 191 tests (after the PR #8 review); before that review: 178.
 
 | File | Tests | What is checked |
 |---|---|---|
@@ -275,6 +275,12 @@ npm run lint
 | `features/match-centre/scorecard.test.js` | 9 | **wides are not balls faced; byes and leg byes are not charged to the bowler; run-outs are not credited**; the right player is out on a run-out; fall of wickets; maidens; **figures hidden when totals disagree, when a ball is missing from the middle, or when the log doesn't reach the first ball**; "syncing" while the log is briefly behind; other cycles ignored |
 | `features/match-centre/matchStore.test.js` | 14 | snapshot load; next ball applied; **duplicates ignored, including a whole replayed batch (state unchanged)**; duplicates inside a batch; **a gap is flagged, not applied**, and processing stops at it; new cycle resets the timeline; second innings marks the summary stale; a refreshed summary is reconciled with newer balls; a newer-cycle summary drops old balls; 404 vs other failures |
 | `features/match-centre/useMatchCentre.test.jsx` | 10 | snapshot then socket from the newest seq; **live balls are applied and `since` advances even when animation frames never run** (background tab); other matches' and non-ball messages ignored; **a gap makes the socket reconnect**; summary re-fetched after a reconnect and when the next innings starts; **4400 reloads from REST** and resets `since`; unknown match never opens a socket; socket stopped on unmount |
+| `live/liveEvents.test.js` | 7 | only `chat` and `commentary` (unknown type throws); each message once to every subscriber of its type and no other; other types ignored; **no delivery after unsubscribe** (safe twice); **a handler unsubscribed during the same emit is not called**; a throwing handler doesn't stop the others; subscriber counts |
+| `features/match-centre/useMatchCentre.test.jsx` (Batch 2 additions, 5 of 15) | 5 | chat and commentary delivered once to each subscriber **without touching balls**; nothing for another match or after unsubscribing; **balls still processed in sequence alongside events**; `reconnectCount` starts at 0 and counts reconnects; `subscribe` keeps its identity |
+| `features/matches/FeaturedMatch.test.jsx` | 1 | the dashboard's featured match renders live data with **zero event subscribers and no commentary request** |
+| `features/commentary/commentaryStore.test.js` | 10 | pages stored by seq with cursor fields; merged without duplicates, cursor never moves back; **newer cycle replaces everything**; **late older-cycle page ignored**; live lines out of order; exact duplicates ignored; REST + live for the same ball stay one; first-load vs refresh failure; feed newest first; **lines without a ball in the timeline (early, or older cycle) never shown**; pending ball only while in the timeline and without a line |
+| `features/commentary/useCommentary.test.jsx` | 14 | history from `since=0` following `nextSince`; nothing until enabled; **pending ball retried after the delay from the cursor, then polling stops**; keeps retrying while pending; **a live line for the pending ball fetches at once**; live lines merged without duplicates; **fetches from the cursor when the connection comes up again**; **regression: fetches when the socket first opens after the history loaded**; one follow-up for a socket opening mid-request; no refetch while staying live; **new cycle resets**; first-load error and Retry; **one request at a time with a single queued follow-up using the newest cursor**; unsubscribes on unmount |
+| `features/commentary/CommentaryFeed.test.jsx` | 8 | newest first, each with its ball; **AI label only on AI lines**; **never shows lines for balls not in the timeline**; pending note; skeleton, empty state, error with working retry; **not a live region**; show more; a ball's line (with AI label) in the over's ball-by-ball list |
 | `live/matchSocket.test.js` | 22 | URL with `matchId` and `since`; backoff 1, 2, 4, 8, 15 s (cap) with ±20% jitter; status connecting → live; parsed messages passed on, malformed and `error` messages not; **reconnects use the latest `since`**; backoff resets after a message; `onReconnected` only after a reconnect; 1001 → 500 ms; **4404 never retried**; **4400 → reload then one reconnect, a second 4400 stops**; offline waits for `online`; no socket while offline; **tab visible again reconnects at once and cancels the pending retry**; healthy socket untouched; `reconnectNow` closes and reopens from the current `since`; **`stop()` ignores the old socket's late events** |
 | `features/match-centre/components/matchCentreComponents.test.jsx` | 15 | scorebug shows both teams, the batting side, the chase sentence, target and required rate; **no striker is ever shown**; result after completion; this over and the live announcement; chip descriptions; scorecard tables when consistent, **hidden with an explanation and a working reload when not**; connection pill labels and the retry countdown |
 | `features/auth/tokenStorage.test.js` | 5 | JWT payload decoding (base64url, malformed input); expiry with 30 s margin; save/read/clear; corrupt, expired or wrong-role sessions removed |
@@ -284,7 +290,11 @@ npm run lint
 | `features/theme/theme.test.jsx` | 1 | starts from the pre-paint attribute, toggles, sets `color-scheme`, saves the choice, cross-fade class applied |
 | `styles/contrast.test.js` | 62 | both theme blocks parsed from `index.css`; 29 text/background pairs per theme meet WCAG AA, plus white on the LIVE badge. It found two dark-mode reds (white text at 4.46:1 and 3.23:1); both were deepened to pass |
 
-**Mutation check (run, then restored):** removing the 150 ms timer fallback from the message batching made 3 `useMatchCentre` tests fail.
+**Mutation check (run, then restored):** removing the 150 ms timer fallback from the message batching made 3 `useMatchCentre` tests fail. Disabling the commentary resync on connection made 4 `useCommentary` tests fail.
+
+**Bugs found while building F7, each fixed with a regression test:**
+- A follow-up commentary request queued during a request read the cursor from the last render and asked for an older `since`. The cursor is now tracked in the hook as pages arrive.
+- **Found in a browser test:** with the socket's first connection blocked for ~10 s, the history loaded at once but the lines for balls bowled before the first open were never fetched (13 lines missing). The hook now fetches from the cursor whenever the connection comes up, the first time included.
 
 **PR #8 review: bugs found by reading the code, each with a regression test that failed before the fix:**
 - The server sends `{ type: "error" }` before closing with 4400/4404/1011, and the socket counted that as a healthy connection. A 4400 could therefore loop (reload and reconnect with no delay), and repeated 1011s never backed off. Tests: error note before two 4400s gives one reload and then stops; repeated 1011s back off 1 s, 2 s, 4 s.
@@ -309,6 +319,12 @@ Against a **local backend** (the real `server.js` on an in-memory replica set, s
 - `online` event → immediate reconnect from the latest seq.
 - Signup (validation errors, focus, success), redirect back to the protected `/account`, fan on `/admin` → 403, login, and logout to the home page. The logout check also exposed a bug (logout landed on `/login`), fixed with the `/logout` route.
 
+**Batch 2: commentary against the local backend** (simulator on, no Gemini key, so lines are templates):
+- Lines streamed into the feed live, newest first, each next to its ball; template lines had no AI label.
+- **Reconnect recovery:** socket cut and reconnects blocked for ~10 s (reconnected after 24 s): newest line shown matched the server, no duplicates.
+- **First-connection gap (bug found, then fixed):** socket blocked before its first open for ~10 s: before the fix 13 lines were missing; after the fix all **155** server lines were shown, none missing, none extra, no duplicates.
+- Responsive: the Live tab with the feed at 7 widths × 2 themes, **0 px** horizontal overflow; screenshot reviewed at 375 px (light).
+
 **Signed-in pages (review):** `/account` and `/admin` with a long name and email, 7 widths × 2 themes. `/admin` overflowed by 5 px at 320 px once its match list loaded (the truncated title made its grid row too wide); fixed with `min-w-0` and re-checked.
 
 **Responsive sweep:** 7 pages (`/`, match centre Live/Scorecard/Info, `/login`, `/signup`, a 404) × 7 widths (320, 375, 430, 768, 1024, 1280, 1920) × 2 themes = 98 page loads, measuring `scrollWidth − clientWidth`. The first sweep found 17–25 px of overflow at 320 px on every page ("Sign up" in the header was meant to be hidden but its `inline-flex` class won over `hidden`); after the fix all 98 loads have **0 px** of horizontal overflow. Screenshots were also reviewed at 375 px (light) and desktop (both themes).
@@ -319,6 +335,7 @@ Against a **local backend** (the real `server.js` on an in-memory replica set, s
 - Real devices and Safari/Firefox (checks ran in the desktop app's Chromium-based browser).
 - Screen reader testing beyond the automated semantics checks.
 - `prefers-reduced-motion` in a real browser (the CSS rules are in place; not emulated).
+- AI commentary lines end to end (needs a Gemini key on the backend); the AI label is covered by component tests.
 
 ## Planned test areas
 

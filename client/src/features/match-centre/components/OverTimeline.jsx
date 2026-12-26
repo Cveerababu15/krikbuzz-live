@@ -4,6 +4,7 @@ import { pluralize } from '../../../lib/format.js';
 import { ChevronDownIcon } from '../../../components/icons/index.jsx';
 import { ballLabel, describeBall, groupBallsIntoOvers } from '../cricket.js';
 import { BallChip } from './BallChip.jsx';
+import { AiBadge } from '../../commentary/AiBadge.jsx';
 
 const INITIAL_OVERS = 8;
 const DETAIL_KIND_CLASS = {
@@ -12,7 +13,7 @@ const DETAIL_KIND_CLASS = {
   four: 'text-brand font-semibold',
 };
 
-function OverGroup({ over, expanded, onToggle, liveFromSeq, inProgress }) {
+function OverGroup({ over, expanded, onToggle, liveFromSeq, inProgress, commentaryBySeq }) {
   const panelId = `over-${over.key.replace(':', '-')}`;
   return (
     <li className="border-b border-line last:border-b-0">
@@ -56,15 +57,28 @@ function OverGroup({ over, expanded, onToggle, liveFromSeq, inProgress }) {
             .reverse()
             .map((ball) => {
               const { kind, text } = describeBall(ball);
+              const line = commentaryBySeq?.[ball.seq];
               return (
                 <li key={ball.seq} className="grid grid-cols-[2.75rem_minmax(0,1fr)_auto] items-baseline gap-2 px-3 py-2 text-sm">
                   <span className="font-display font-semibold tabular-nums text-muted">{ballLabel(ball)}</span>
-                  <span className="min-w-0 text-ink-2">
-                    <span className="break-words">
-                      {ball.bowler ?? 'Bowler'} to {ball.batter ?? 'batter'},{' '}
+                  {line ? (
+                    // The ball's commentary line, when it has one.
+                    <span className="min-w-0 text-ink-2">
+                      <span className="break-words">{line.text}</span>
+                      {line.source === 'ai' ? (
+                        <span className="ml-2 inline-block align-middle">
+                          <AiBadge />
+                        </span>
+                      ) : null}
                     </span>
-                    <span className={DETAIL_KIND_CLASS[kind]}>{text}</span>
-                  </span>
+                  ) : (
+                    <span className="min-w-0 text-ink-2">
+                      <span className="break-words">
+                        {ball.bowler ?? 'Bowler'} to {ball.batter ?? 'batter'},{' '}
+                      </span>
+                      <span className={DETAIL_KIND_CLASS[kind]}>{text}</span>
+                    </span>
+                  )}
                   <span className="font-display font-semibold tabular-nums text-ink">
                     {ball.scoreAfter.runs}/{ball.scoreAfter.wickets}
                   </span>
@@ -78,7 +92,7 @@ function OverGroup({ over, expanded, onToggle, liveFromSeq, inProgress }) {
 }
 
 // Ball-by-ball timeline: overs newest first, grouped under their innings.
-export function OverTimeline({ balls, summary, liveFromSeq }) {
+export function OverTimeline({ balls, summary, liveFromSeq, commentaryBySeq }) {
   const overs = useMemo(() => groupBallsIntoOvers(balls).reverse(), [balls]);
   const [showAll, setShowAll] = useState(false);
   const [expanded, setExpanded] = useState(() => new Set());
@@ -125,6 +139,7 @@ export function OverTimeline({ balls, summary, liveFromSeq }) {
                   expanded={expanded.has(over.key)}
                   onToggle={() => toggle(over.key)}
                   liveFromSeq={liveFromSeq}
+                  commentaryBySeq={commentaryBySeq}
                   inProgress={over.key === latestKey && !over.isComplete && summary.status === 'live'}
                 />
               ))}
