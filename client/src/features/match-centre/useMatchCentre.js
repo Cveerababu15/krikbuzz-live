@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState }
 import { getMatch, loadCycleBalls } from '../../api/matches.js';
 import { env } from '../../config/env.js';
 import { MatchSocket, SOCKET_STATUS } from '../../live/matchSocket.js';
+import { createLiveEventBus } from '../../live/liveEvents.js';
 import { initialMatchState, matchReducer } from './matchStore.js';
 
 const SUMMARY_REFRESH_MIN_INTERVAL_MS = 2000;
@@ -13,6 +14,10 @@ const SUMMARY_REFRESH_MIN_INTERVAL_MS = 2000;
 //  3. a detected seq gap reconnects from the last seq (the server fills it)
 //  4. after any reconnect, and whenever an innings or cycle changes, the
 //     summary is fetched again for the authoritative target/result/status
+//  5. chat and commentary messages are handed to subscribers (subscribe), and
+//     reconnectCount goes up after every successful reconnect so feature hooks
+//     can reload what the WebSocket does not replay. Nothing is fetched for
+//     them here: a screen that doesn't subscribe (the dashboard) pays nothing.
 export async function loadMatchSnapshot(matchId, { signal } = {}) {
   const summary = await getMatch(matchId, undefined, { signal });
   const { balls, cycle, lastSeq } = await loadCycleBalls(matchId, summary, { signal });
@@ -30,6 +35,8 @@ export function useMatchCentre(matchId, { createSocket = (options) => new MatchS
   const socketRef = useRef(null);
   const lastSummaryRefreshRef = useRef(0);
   const summaryRequestRef = useRef(null);
+  const [liveEvents] = useState(() => createLiveEventBus());
+  const [reconnectCount, setReconnectCount] = useState(0);
 
   // 1. REST snapshot.
   useEffect(() => {
@@ -92,14 +99,20 @@ export function useMatchCentre(matchId, { createSocket = (options) => new MatchS
       matchId,
       getSince: () => stateRef.current.lastSeq,
       onMessage: (message) => {
-        // chat and commentary messages are handled in Batch 2.
-        if (message?.type !== 'ball' || String(message.matchId).toLowerCase() !== String(matchId).toLowerCase()) return;
-        queue.push(message);
-        scheduleFlush();
+        if (String(message?.matchId).toLowerCase() !== String(matchId).toLowerCase()) return;
+        if (message.type === 'ball') {
+          queue.push(message);
+          scheduleFlush();
+        } else if (message.type === 'chat' || message.type === 'commentary') {
+          // Rare compared with balls, and not part of the ball sequence:
+          // delivered to subscribers at once, each message exactly once.
+          liveEvents.emit(message);
+        }
       },
       onStatusChange: (status) => setConnection(status),
       onReconnected: () => {
         refreshSummary();
+        setReconnectCount((count) => count + 1);
       },
       onInvalidSince: async () => {
         // The server rejected our since (it is ahead of the server's latest
@@ -121,7 +134,7 @@ export function useMatchCentre(matchId, { createSocket = (options) => new MatchS
     };
     // createSocket is a factory used by tests; it is not expected to change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isReady, matchId, refreshSummary]);
+  }, [isReady, matchId, refreshSummary, liveEvents]);
 
   // 3. A seq gap: reconnect from lastSeq so the server replays the missing balls.
   useEffect(() => {
@@ -141,5 +154,5 @@ export function useMatchCentre(matchId, { createSocket = (options) => new MatchS
   const reload = useCallback(() => setLoadToken((token) => token + 1), []);
   const reconnectNow = useCallback(() => socketRef.current?.reconnectNow(), []);
 
-  return { state, connection, reload, reconnectNow };
+  return { state, connection, reload, reconnectNow, subscribe: liveEvents.subscribe, reconnectCount };
 }
