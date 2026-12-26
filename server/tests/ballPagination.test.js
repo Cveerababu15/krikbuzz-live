@@ -220,23 +220,30 @@ test('deliveries recorded between page requests are picked up by the next page',
   assertContiguous([...seqsOf(first.body.balls), ...rest.flatMap((page) => seqsOf(page.balls))], 1, 150);
 });
 
-test('a client paging while deliveries are committed concurrently gets every seq exactly once', async () => {
+// The timeout is only a safety net against a hang; a normal run takes a few seconds.
+test('a client paging while deliveries are committed concurrently gets every seq exactly once', { timeout: 120000 }, async () => {
   const publicId = await newMatch();
   await startMatch(publicId);
   for (let index = 0; index < 40; index += 1) await recordDelivery(publicId, WIDE);
 
   // The writer records 200 more deliveries, one transaction after another,
   // while the reader pages through. The assertions hold for any interleaving.
+  // A failed delivery is captured, so the reader stops and the test fails
+  // instead of waiting forever for a writer that will never finish.
   let writerDone = false;
+  let writerError = null;
   const writer = (async () => {
     for (let index = 0; index < 200; index += 1) await recordDelivery(publicId, WIDE);
     writerDone = true;
-  })();
+  })().catch((error) => {
+    writerError = error;
+  });
 
   const collected = [];
   let cursor = 0;
   let pagesRead = 0;
   for (;;) {
+    if (writerError) break;
     const finishedBeforeRead = writerDone;
     const { status, body } = await getJson(`/api/matches/${publicId}/balls?since=${cursor}&limit=7`);
     assert.equal(status, 200);
@@ -248,6 +255,7 @@ test('a client paging while deliveries are committed concurrently gets every seq
     if (finishedBeforeRead && !body.hasMore) break;
   }
   await writer;
+  assert.equal(writerError, null, `a delivery failed while paging: ${writerError?.message}`);
 
   // Nothing was left behind, whatever hasMore said along the way.
   const final = await getJson(`/api/matches/${publicId}/balls?since=${cursor}`);
