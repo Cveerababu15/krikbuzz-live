@@ -27,6 +27,21 @@ export function validatePredictionBody(body = {}) {
   return { innings: body.innings, over: body.over, bucket: body.bucket };
 }
 
+// GET /predictions/me: `cycle` is optional (the match's current cycle when
+// omitted). When given it must be a single string of digits: a whole number of
+// 1 or more that is a safe integer.
+export function validateMyPredictionsQuery(query) {
+  const rawCycle = query.cycle;
+  if (rawCycle === undefined) {
+    return { cycle: null };
+  }
+  const cycle = typeof rawCycle === 'string' && DIGITS_ONLY.test(rawCycle) ? Number(rawCycle) : NaN;
+  if (!Number.isSafeInteger(cycle) || cycle < 1) {
+    throw new ApiError(400, 'Validation failed', ['cycle must be a whole number of 1 or more']);
+  }
+  return { cycle };
+}
+
 export function validateLeaderboardQuery(query) {
   const rawLimit = query.limit;
   if (rawLimit === undefined) {

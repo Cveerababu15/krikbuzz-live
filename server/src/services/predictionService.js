@@ -154,6 +154,25 @@ export async function settlePendingPredictions(matchObjectId) {
   return totals;
 }
 
+// The logged-in fan's own predictions for one cycle of a match (the current
+// cycle unless one is given), ordered by innings and over. The filter always
+// includes the user, so another fan's predictions can never be returned. At
+// most two innings of overs exist per cycle, so the list needs no paging; the
+// unique { match, cycle, innings, over, user } index serves the query and its
+// order. A cycle with no predictions (including a future one) gives an empty list.
+export async function getUserPredictions(userId, publicId, requestedCycle = null) {
+  const match = await findMatchByPublicId(publicId);
+  const cycle = requestedCycle ?? match.cycle;
+  const predictions = await Prediction.find({ match: match._id, cycle, user: userId })
+    .sort({ innings: 1, over: 1 })
+    .lean();
+  return {
+    matchId: match.publicId,
+    cycle,
+    predictions: predictions.map((prediction) => toPredictionResponse(prediction, match.publicId)),
+  };
+}
+
 // Startup reconciliation: settles what can be settled for every match that
 // has pending predictions. One failing match does not stop the others.
 export async function reconcilePendingPredictions({ logger = console } = {}) {

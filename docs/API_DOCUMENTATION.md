@@ -317,6 +317,62 @@ After the over completes, the stored prediction becomes `status: "scored"` with 
 curl.exe -X POST http://localhost:5000/api/matches/demo/predictions -H "Authorization: Bearer <fan token>" -H "Content-Type: application/json" -d '{\"innings\":1,\"over\":5,\"bucket\":\"6-10\"}'
 ```
 
+### `GET /api/matches/:id/predictions/me?cycle=<n>`
+
+The logged-in fan's own predictions for one cycle of the match, so a client can show which bucket was picked for each over and how it was scored. The user always comes from the token: a user ID in the query string is ignored, and another fan's predictions are never returned.
+
+- **Auth:** fan only (`Authorization: Bearer <fan token>`). An admin gets 403.
+- **`cycle`:** optional. Defaults to the match's **current** cycle. When given, a single string of digits, a whole number of 1 or more (at most `9007199254740991`). A cycle with no predictions (an earlier one the fan didn't play, or one that hasn't started) returns an empty list.
+- **Order:** by innings, then over. At most two innings of overs exist per cycle, so there is no paging.
+
+**200 OK**
+```json
+{
+  "matchId": "demo",
+  "cycle": 3,
+  "predictions": [
+    {
+      "id": "6771b2c3d4e5f60123456789", "matchId": "demo", "cycle": 3, "innings": 1, "over": 4,
+      "bucket": "6-10", "status": "scored", "points": 10, "actualRuns": 8, "actualBucket": "6-10",
+      "createdAt": "2026-12-26T10:00:00.000Z", "scoredAt": "2026-12-26T10:03:12.000Z"
+    },
+    {
+      "id": "6771b2c3d4e5f6012345678a", "matchId": "demo", "cycle": 3, "innings": 1, "over": 5,
+      "bucket": "11+", "status": "pending", "points": 0, "actualRuns": null, "actualBucket": null,
+      "createdAt": "2026-12-26T10:00:05.000Z", "scoredAt": null
+    }
+  ]
+}
+```
+
+With no predictions: `{ "matchId": "demo", "cycle": 3, "predictions": [] }`.
+
+Each item has the same fields as the `prediction` returned by `POST /predictions`:
+
+| Field | Meaning |
+|---|---|
+| `over` | 0-based, like `over` in ball messages (over `4` is shown as `4.x`, the fifth over) |
+| `bucket` | The fan's pick: `"0-5"`, `"6-10"` or `"11+"` |
+| `status` | `"pending"` (the over hasn't finished), `"scored"` (settled on the runs the over produced, extras included) or `"void"` (the innings ended before the over was bowled) |
+| `points` | `10` exact, `3` neighbouring bucket, `0` otherwise; `0` while pending and for void |
+| `actualRuns`, `actualBucket` | The over's runs and bucket once scored; `null` while pending and for void |
+| `createdAt`, `scoredAt` | When the prediction was made and settled (`scoredAt` is `null` while pending) |
+
+**Errors**
+
+| Status | Body | When |
+|---|---|---|
+| 400 | `{ "error": "Validation failed", "details": ["cycle must be a whole number of 1 or more"] }` | `cycle` is `0`, negative, a decimal, not digits, empty, `1e3`, given twice, or above the largest safe integer. Checked before the match is looked up. |
+| 401 | `{ "error": "Authentication required" }` or `{ "error": "Invalid or expired token" }` | no token, or a bad or expired token |
+| 401 | `{ "error": "User no longer exists" }` | a valid token whose account has been deleted (see [Errors from protected endpoints](#errors-from-protected-endpoints-used-by-later-modules)) |
+| 403 | `{ "error": "Fan access required" }` | an admin |
+| 404 | `{ "error": "Match not found" }` | unknown match |
+
+**Example**
+```powershell
+curl.exe http://localhost:5000/api/matches/demo/predictions/me -H "Authorization: Bearer <fan token>"
+```
+
 ### `GET /api/matches/:id/leaderboard?limit=<n>`
 
 - **Auth:** none (public)
