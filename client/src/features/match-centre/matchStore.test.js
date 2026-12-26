@@ -102,4 +102,33 @@ describe('matchReducer', () => {
     expect(matchReducer(initialMatchState, { type: 'load/failure', error: { status: 404 } }).status).toBe('notFound');
     expect(matchReducer(initialMatchState, { type: 'load/failure', error: { kind: 'network' } }).status).toBe('error');
   });
+
+  // Regression tests from the PR #8 review: a summary request that was already
+  // in flight when the next innings or cycle began must not clear the stale flag.
+  it('keeps the summary stale when a late refresh predates the second innings', () => {
+    const { state, balls } = loadedState(3);
+    const secondInnings = createInningsBuilder({ innings: 2, startSeq: 4 })({ runs: 1 });
+    const afterBall = matchReducer(state, { type: 'balls/received', balls: [secondInnings] });
+    expect(afterBall.summaryStale).toBe(true);
+    const lateRead = makeSummary({ balls }); // innings 1 summary read before ball 4
+    const next = matchReducer(afterBall, { type: 'summary/refreshed', summary: lateRead });
+    expect(next.summaryStale).toBe(true);
+  });
+
+  it('keeps the summary stale when a late refresh is from the previous cycle', () => {
+    const { state, balls } = loadedState(3);
+    const newCycleBall = createInningsBuilder({ cycle: 2, startSeq: 4 })({ runs: 1 });
+    const afterBall = matchReducer(state, { type: 'balls/received', balls: [newCycleBall] });
+    const lateRead = makeSummary({ balls, cycle: 1 });
+    const next = matchReducer(afterBall, { type: 'summary/refreshed', summary: lateRead });
+    expect(next.cycle).toBe(2);
+    expect(next.summaryStale).toBe(true);
+  });
+
+  it('clears the stale flag when the refresh is current', () => {
+    const { state, balls } = loadedState(3);
+    const stale = { ...state, summaryStale: true };
+    const next = matchReducer(stale, { type: 'summary/refreshed', summary: makeSummary({ balls }) });
+    expect(next.summaryStale).toBe(false);
+  });
 });

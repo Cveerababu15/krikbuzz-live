@@ -115,10 +115,12 @@ export function matchReducer(state, action) {
         cycle = fresh.cycle;
       }
       const reconciled = reconcileSummary(fresh, balls.filter((ball) => ball.cycle === fresh.cycle));
+      // A request already in flight when the next innings or cycle began
+      // returns an older summary: it stays stale and is fetched again.
       return {
         ...state,
         summary: reconciled.summary,
-        summaryStale: false,
+        summaryStale: reconciled.stale || fresh.cycle < cycle,
         balls,
         cycle,
       };

@@ -62,8 +62,10 @@ export function AdminPage() {
           <ul className="divide-y divide-line">
             {matches.map((match) => (
               <li key={match.id} className="grid gap-3 px-5 py-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="min-w-0">
+                {/* min-w-0: as a grid item this row would otherwise grow to the
+                    truncated title's full width and overflow a 320px screen. */}
+                <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0 max-w-full">
                     <div className="flex flex-wrap items-center gap-2">
                       <StatusBadge status={match.status} />
                       <span className="text-sm text-muted">ID {match.id} · cycle {match.cycle} · last seq {match.lastSeq}</span>

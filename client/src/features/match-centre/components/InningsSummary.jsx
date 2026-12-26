@@ -1,5 +1,6 @@
 import { cx } from '../../../lib/cx.js';
 import { formatDecimal } from '../../../lib/format.js';
+import { totalExtras } from '../cricket.js';
 
 // Team totals for each innings, straight from the server summary.
 export function InningsSummary({ summary, className }) {
@@ -10,7 +11,7 @@ export function InningsSummary({ summary, className }) {
     <ol className={cx('grid gap-3', className)}>
       {summary.innings.map((innings, index) => {
         const extras = innings.extras;
-        const extrasTotal = extras.wides + extras.noBalls + extras.byes + extras.legByes;
+        const extrasTotal = totalExtras(extras);
         const isCurrent = summary.status === 'live' && summary.currentInnings === index + 1;
         return (
           <li key={innings.battingTeam} className={cx('rounded-md border px-3.5 py-3', isCurrent ? 'border-brand/50 bg-brand-soft' : 'border-line bg-surface')}>

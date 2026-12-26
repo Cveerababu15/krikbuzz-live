@@ -42,7 +42,7 @@ function OverGroup({ over, expanded, onToggle, liveFromSeq, inProgress }) {
           type="button"
           onClick={onToggle}
           aria-expanded={expanded}
-          aria-controls={panelId}
+          aria-controls={expanded ? panelId : undefined}
           className="col-start-2 mt-2 inline-flex w-fit items-center gap-1 text-sm font-semibold text-brand hover:underline sm:col-start-3 sm:row-start-1 sm:mt-0"
         >
           {expanded ? 'Hide' : 'Ball by ball'}

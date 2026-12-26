@@ -10,9 +10,15 @@ function describe(connection, now) {
     case SOCKET_STATUS.RECONNECTING: {
       if (connection.retryAt) {
         const seconds = Math.max(0, Math.ceil((connection.retryAt - now) / 1000));
-        return { label: seconds > 0 ? `Reconnecting in ${seconds}s` : 'Reconnecting…', tone: 'saffron', pulse: false, canRetry: seconds > 1 };
+        return {
+          label: seconds > 0 ? `Reconnecting in ${seconds}s` : 'Reconnecting…',
+          announcement: 'Reconnecting',
+          tone: 'saffron',
+          pulse: false,
+          canRetry: seconds > 1,
+        };
       }
-      return { label: 'Reconnecting…', tone: 'saffron', pulse: true };
+      return { label: 'Reconnecting…', announcement: 'Reconnecting', tone: 'saffron', pulse: true };
     }
     case SOCKET_STATUS.OFFLINE:
       return { label: 'Offline: waiting for network', tone: 'live', pulse: false };
@@ -27,15 +33,20 @@ function describe(connection, now) {
   }
 }
 
-// The live-connection pill. Changes are announced politely to screen readers.
+// The live-connection pill. Screen readers hear each change of state once,
+// through a separate live region without the per-second countdown.
 export function ConnectionStatus({ connection, onRetry, onDark = false, className }) {
   const counting = connection.status === SOCKET_STATUS.RECONNECTING && Boolean(connection.retryAt);
   const now = useNow(1000, counting);
   const info = describe(connection, now);
   return (
-    <div className={cx('flex min-w-0 items-center gap-2', className)} aria-live="polite">
+    <div className={cx('flex min-w-0 items-center gap-2', className)}>
+      <span className="sr-only" aria-live="polite">
+        {info ? (info.announcement ?? info.label) : ''}
+      </span>
       {info ? (
         <span
+          aria-hidden="true"
           className={cx(
             'inline-flex min-w-0 items-center gap-2 rounded-full border px-2.5 py-1 text-[0.8125rem] font-semibold',
             onDark ? 'border-bug-line bg-bug-2 text-bug-ink' : 'border-line bg-surface text-ink-2',

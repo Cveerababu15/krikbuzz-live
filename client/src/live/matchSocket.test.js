@@ -38,6 +38,7 @@ function setup(overrides = {}) {
   doc.visibilityState = 'visible';
   let since = overrides.since ?? 10;
   let online = true;
+  let clock = 1000;
   const statuses = [];
   const messages = [];
   const socket = new MatchSocket({
@@ -50,7 +51,7 @@ function setup(overrides = {}) {
     onInvalidSince: overrides.onInvalidSince ?? vi.fn(async () => {}),
     WebSocketImpl: FakeWebSocket,
     random: () => 0.5, // no jitter
-    now: () => 1000,
+    now: () => clock,
     windowTarget: target,
     documentTarget: doc,
     isOnline: () => online,
@@ -67,6 +68,9 @@ function setup(overrides = {}) {
     },
     setOnline: (value) => {
       online = value;
+    },
+    advanceClock: (ms) => {
+      clock += ms;
     },
     lastStatus: () => statuses.at(-1),
   };
@@ -264,5 +268,100 @@ describe('MatchSocket', () => {
     vi.advanceTimersByTime(60000);
     expect(messages).toEqual([]);
     expect(sockets).toHaveLength(1);
+  });
+
+  // Regression tests from the PR #8 review. The server sends
+  // { type: 'error' } just before closing with 4400, 4404 or 1011.
+  it('does not treat the server error message before a 4400 as a healthy connection (no reload loop)', async () => {
+    const onInvalidSince = vi.fn(async () => {});
+    const { socket, sockets, lastStatus } = setup({ onInvalidSince });
+    socket.start();
+    sockets[0].open();
+    sockets[0].receive({ type: 'error', error: 'Validation failed' });
+    sockets[0].serverClose(4400);
+    await vi.waitFor(() => expect(sockets).toHaveLength(2));
+    sockets[1].open();
+    sockets[1].receive({ type: 'error', error: 'Validation failed' });
+    sockets[1].serverClose(4400);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(onInvalidSince).toHaveBeenCalledTimes(1);
+    expect(sockets).toHaveLength(2);
+    expect(lastStatus()).toMatchObject({ status: SOCKET_STATUS.ERROR, reason: 'invalid' });
+  });
+
+  it('keeps backing off while the server keeps failing with 1011', () => {
+    const { socket, sockets, lastStatus } = setup();
+    socket.start();
+    sockets[0].open();
+    sockets[0].receive({ type: 'error', error: 'Internal server error' });
+    sockets[0].serverClose(1011);
+    expect(lastStatus().retryAt).toBe(1000 + 1000);
+    vi.advanceTimersByTime(1000);
+    sockets[1].open();
+    sockets[1].receive({ type: 'error', error: 'Internal server error' });
+    sockets[1].serverClose(1011);
+    expect(lastStatus().retryAt).toBe(1000 + 2000);
+    vi.advanceTimersByTime(2000);
+    sockets[2].open();
+    sockets[2].receive({ type: 'error', error: 'Internal server error' });
+    sockets[2].serverClose(1011);
+    expect(lastStatus().retryAt).toBe(1000 + 4000);
+  });
+
+  it('resets the backoff after a long-lived connection drops, even on an idle match with no balls', () => {
+    const { socket, sockets, lastStatus, advanceClock } = setup();
+    socket.start();
+    sockets[0].serverClose(1006);
+    vi.advanceTimersByTime(1000);
+    sockets[1].serverClose(1006);
+    vi.advanceTimersByTime(2000);
+    sockets[2].open(); // no ball arrives: the match is idle
+    advanceClock(60000);
+    sockets[2].serverClose(1006);
+    expect(lastStatus().retryAt).toBe(61000 + 1000);
+  });
+
+  it('a short-lived connection does not reset the backoff', () => {
+    const { socket, sockets, lastStatus, advanceClock } = setup();
+    socket.start();
+    sockets[0].serverClose(1006);
+    vi.advanceTimersByTime(1000);
+    sockets[1].open();
+    advanceClock(2000);
+    sockets[1].serverClose(1006);
+    expect(lastStatus().retryAt).toBe(3000 + 2000);
+  });
+
+  it('waits for the 4400 reload before reconnecting, then opens exactly one socket with the new since', async () => {
+    let finishReload;
+    const onInvalidSince = vi.fn(() => new Promise((resolve) => (finishReload = resolve)));
+    const { socket, sockets, target, doc, setSince } = setup({ onInvalidSince, since: 900 });
+    socket.start();
+    sockets[0].serverClose(4400);
+    target.dispatchEvent(new Event('online')); // reconnect requested while the reload runs
+    doc.dispatchEvent(new Event('visibilitychange'));
+    expect(sockets).toHaveLength(1); // no socket with the rejected since
+    setSince(5); // the reload brought a fresh history
+    finishReload();
+    await vi.waitFor(() => expect(sockets).toHaveLength(2));
+    expect(sockets[1].url).toContain('since=5');
+    const open = sockets.filter((item) => item.readyState === 0 || item.readyState === 1);
+    expect(open).toHaveLength(1);
+  });
+
+  it('a replaced socket is closed and its pending resync does not skip the next backoff', () => {
+    const { socket, sockets, doc, lastStatus } = setup();
+    socket.start();
+    sockets[0].open();
+    socket.reconnectNow(); // closes socket 0 with 4000; its close event is still pending
+    doc.dispatchEvent(new Event('visibilitychange')); // socket 0 is CLOSING: a new socket opens at once
+    expect(sockets).toHaveLength(2);
+    sockets[0].flushClose(); // late close of the old socket: ignored
+    expect(sockets).toHaveLength(2);
+    sockets[1].open();
+    sockets[1].serverClose(1006);
+    expect(lastStatus()).toMatchObject({ status: SOCKET_STATUS.RECONNECTING, retryAt: 2000 });
+    expect(sockets).toHaveLength(2);
   });
 });

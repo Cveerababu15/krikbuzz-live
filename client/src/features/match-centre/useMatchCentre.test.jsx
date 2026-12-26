@@ -115,4 +115,19 @@ describe('useMatchCentre', () => {
     hook.unmount();
     expect(socket.stop).toHaveBeenCalled();
   });
+
+  // Regression test from the PR #8 review: balls queued from the old
+  // connection must not be applied after the 4400 reload.
+  it('drops balls still queued from the old connection when the server rejects since', async () => {
+    const { hook, socket } = await renderLoaded();
+    const fresh = createInningsBuilder({ startSeq: 1 });
+    const reset = [fresh({ runs: 2 })];
+    api.getMatch.mockResolvedValue(makeSummary({ balls: reset }));
+    api.loadCycleBalls.mockResolvedValue({ balls: reset, cycle: 1, lastSeq: 1 });
+    act(() => socket.options.onMessage({ type: 'ball', ...bowl({ runs: 4 }) })); // seq 4, queued
+    await act(() => socket.options.onInvalidSince());
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(hook.result.current.state.lastSeq).toBe(1);
+    expect(socket.reconnectNow).not.toHaveBeenCalled();
+  });
 });

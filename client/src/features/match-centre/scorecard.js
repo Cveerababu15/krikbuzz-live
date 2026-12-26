@@ -1,4 +1,4 @@
-import { BALLS_PER_OVER, formatOvers, isFirstBallOfInnings, oversToLegalBalls, wicketKindLabel } from './cricket.js';
+import { BALLS_PER_OVER, EXTRAS_FIELD, formatOvers, isFirstBallOfInnings, oversToLegalBalls, wicketKindLabel } from './cricket.js';
 
 // The backend has no scorecard endpoint, so batting and bowling figures are
 // derived from the ball log of the current cycle with the same rules as the
@@ -89,12 +89,12 @@ function fallOfWickets(inningsBalls) {
 
 function totalsFromBalls(inningsBalls) {
   const totals = { runs: 0, wickets: 0, legalBalls: 0, extras: { wides: 0, noBalls: 0, byes: 0, legByes: 0 } };
-  const field = { wide: 'wides', noBall: 'noBalls', bye: 'byes', legBye: 'legByes' };
   for (const ball of inningsBalls) {
     totals.runs += ball.totalRuns;
     totals.wickets += ball.wicket ? 1 : 0;
     totals.legalBalls += ball.isLegal ? 1 : 0;
-    if (field[ball.extraType]) totals.extras[field[ball.extraType]] += ball.extraRuns;
+    const field = EXTRAS_FIELD[ball.extraType];
+    if (field) totals.extras[field] += ball.extraRuns;
   }
   return totals;
 }

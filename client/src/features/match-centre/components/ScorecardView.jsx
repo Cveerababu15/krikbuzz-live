@@ -4,6 +4,7 @@ import { formatDecimal } from '../../../lib/format.js';
 import { Notice } from '../../../components/StateMessages.jsx';
 import { Skeleton } from '../../../components/Skeleton.jsx';
 import { SectionHeading } from '../../../components/SectionHeading.jsx';
+import { totalExtras } from '../cricket.js';
 
 const TH = 'px-3 py-2 text-right font-display text-[0.75rem] font-semibold uppercase tracking-[0.12em] text-muted first:text-left';
 const TD = 'px-3 py-2.5 text-right tabular-nums first:text-left';
@@ -83,7 +84,7 @@ function BowlingTable({ bowling }) {
 
 function InningsCard({ card, onReload }) {
   const { totals } = card;
-  const extrasTotal = totals.extras.wides + totals.extras.noBalls + totals.extras.byes + totals.extras.legByes;
+  const extrasTotal = totalExtras(totals.extras);
   return (
     <div className="grid gap-5">
       <div className="flex flex-wrap items-end justify-between gap-3 rounded-lg border border-line bg-surface px-4 py-3 shadow-panel">

@@ -1,7 +1,7 @@
 import { cx } from '../../../lib/cx.js';
 import { formatDecimal, pluralize, teamCode } from '../../../lib/format.js';
 import { StatusBadge } from '../../../components/StatusBadge.jsx';
-import { deriveScoreView, describeBall, inningsForTeam } from '../cricket.js';
+import { deriveScoreView, describeBall, inningsForTeam, totalExtras } from '../cricket.js';
 import { BallChip } from './BallChip.jsx';
 import { EventFlash } from './EventFlash.jsx';
 
@@ -55,7 +55,7 @@ export function Scorebug({ summary, thisOver = [], latestLiveBall = null, liveFr
   const completed = summary.status === 'completed';
   const current = view.current;
   const battingTeam = !completed ? current?.battingTeam : null;
-  const extrasTotal = current ? current.extras.wides + current.extras.noBalls + current.extras.byes + current.extras.legByes : 0;
+  const extrasTotal = current ? totalExtras(current.extras) : 0;
   const Heading = headingLevel;
   const latestDescription = latestLiveBall ? describeBall(latestLiveBall).text : null;
 
@@ -104,7 +104,8 @@ export function Scorebug({ summary, thisOver = [], latestLiveBall = null, liveFr
               </>
             )}
           </dl>
-          {view.chase ? (
+          {/* Hidden once the target is reached: the result arrives with the next summary refresh. */}
+          {view.chase && view.chase.runsNeeded > 0 ? (
             <p className="mt-3 rounded-sm bg-bug-2 px-3 py-2 text-[0.9375rem] font-semibold text-bug-ink">
               {current.battingTeam} need{' '}
               <span className="text-bug-accent">{pluralize(view.chase.runsNeeded, 'run')}</span> from{' '}

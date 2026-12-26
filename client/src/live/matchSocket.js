@@ -11,7 +11,9 @@
 //                        from REST (onInvalidSince), then reconnect once
 //   close 1001           server restarting or deploying: reconnect after 500 ms
 //   any other close      exponential backoff 1 s, 2 s, 4 s, 8 s, 15 s (cap), ±20% jitter;
-//                        the attempt count resets once a message arrives
+//                        the attempt count resets once a ball (not an error
+//                        note) arrives, or when a connection that stayed open
+//                        for 10 s or more drops (an idle match sends nothing)
 //   browser offline      wait for the "online" event instead of retrying
 //   tab visible again    reconnect at once instead of waiting for the backoff
 //
@@ -30,6 +32,7 @@ export const SOCKET_STATUS = Object.freeze({
 export const BASE_RETRY_DELAY_MS = 1000;
 export const MAX_RETRY_DELAY_MS = 15000;
 export const RESTART_RETRY_DELAY_MS = 500;
+export const STABLE_CONNECTION_MS = 10000;
 
 const CLOSE_NOT_FOUND = 4404;
 const CLOSE_INVALID = 4400;
@@ -92,6 +95,7 @@ export class MatchSocket {
     this.hasOpenedBefore = false;
     this.invalidSinceRetried = false;
     this.notFound = false;
+    this.reloadingAfterInvalid = false;
     this.forceImmediateReconnect = false;
     this.status = { status: SOCKET_STATUS.IDLE, retryAt: null, attempt: 0, error: null };
 
@@ -136,7 +140,9 @@ export class MatchSocket {
   // Reconnect immediately (used after a detected gap, on "online", and when
   // the tab becomes visible). The server replays from the client's since.
   reconnectNow() {
-    if (this.stopped || !this.started || this.notFound) return;
+    // While a 4400 reload runs, a connection would still use the rejected
+    // since; the reload reconnects by itself when it finishes.
+    if (this.stopped || !this.started || this.notFound || this.reloadingAfterInvalid) return;
     this.cancelRetry();
     if (this.isSocketActive()) {
       this.forceImmediateReconnect = true;
@@ -175,6 +181,12 @@ export class MatchSocket {
       return;
     }
 
+    // Only one socket at a time: a socket still open or closing (for example
+    // after reconnectNow, or while a 4400 reload was running) is detached and
+    // closed, so it can neither leak nor trigger a reconnect of its own.
+    this.forceImmediateReconnect = false;
+    this.discardSocket();
+
     const generation = ++this.generation;
     const url = buildSocketUrl(this.wsBaseUrl, this.matchId, this.getSince());
     this.setStatus(this.hasOpenedBefore ? SOCKET_STATUS.RECONNECTING : SOCKET_STATUS.CONNECTING);
@@ -188,9 +200,11 @@ export class MatchSocket {
     }
     this.socket = socket;
     let receivedSinceOpen = false;
+    let openedAt = null;
 
     socket.onopen = () => {
       if (generation !== this.generation) return;
+      openedAt = this.now();
       const reconnected = this.hasOpenedBefore;
       this.hasOpenedBefore = true;
       this.setStatus(SOCKET_STATUS.LIVE);
@@ -205,14 +219,16 @@ export class MatchSocket {
       } catch {
         return; // not JSON: ignore
       }
+      // The server sends { type: 'error' } just before closing with 4400,
+      // 4404 or 1011, so an error note is not a sign of a healthy connection.
+      if (message?.type === 'error') {
+        this.lastServerError = message;
+        return;
+      }
       if (!receivedSinceOpen) {
         receivedSinceOpen = true;
         this.attempt = 0;
         this.invalidSinceRetried = false;
-      }
-      if (message?.type === 'error') {
-        this.lastServerError = message;
-        return;
       }
       this.onMessage(message);
     };
@@ -224,12 +240,33 @@ export class MatchSocket {
     socket.onclose = (event) => {
       if (generation !== this.generation) return;
       this.socket = null;
-      this.handleClose(event);
+      this.handleClose(event, openedAt);
     };
   }
 
-  async handleClose(event) {
+  discardSocket() {
+    const old = this.socket;
+    if (!old) return;
+    this.socket = null;
+    old.onopen = null;
+    old.onmessage = null;
+    old.onerror = null;
+    old.onclose = null;
+    if (old.readyState === 0 || old.readyState === 1) {
+      try {
+        old.close(1000, 'replaced');
+      } catch {
+        // already closing
+      }
+    }
+  }
+
+  async handleClose(event, openedAt = null) {
     if (this.stopped) return;
+    if (openedAt !== null && this.now() - openedAt >= STABLE_CONNECTION_MS) {
+      this.attempt = 0;
+      this.invalidSinceRetried = false;
+    }
     const serverMessage = this.lastServerError?.error ?? null;
     this.lastServerError = null;
 
@@ -252,12 +289,15 @@ export class MatchSocket {
       }
       this.invalidSinceRetried = true;
       this.setStatus(SOCKET_STATUS.RECONNECTING);
+      this.reloadingAfterInvalid = true;
       try {
         await this.onInvalidSince();
       } catch {
         // The reload failed; the reconnect below still tries with what we have.
+      } finally {
+        this.reloadingAfterInvalid = false;
       }
-      if (!this.stopped) this.connect();
+      if (!this.stopped && !this.isSocketActive()) this.connect();
       return;
     }
 

@@ -103,7 +103,10 @@ export function useMatchCentre(matchId, { createSocket = (options) => new MatchS
       },
       onInvalidSince: async () => {
         // The server rejected our since (it is ahead of the server's latest
-        // seq, e.g. after a database reset): start again from REST.
+        // seq, e.g. after a database reset): start again from REST. Balls
+        // still queued from the old connection belong to the old history.
+        queue = [];
+        cancelFlush();
         const snapshot = await loadMatchSnapshot(matchId);
         dispatch({ type: 'load/success', ...snapshot });
       },

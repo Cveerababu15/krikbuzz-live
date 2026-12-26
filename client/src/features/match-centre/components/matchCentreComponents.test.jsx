@@ -5,6 +5,7 @@ import { Scorebug } from './Scorebug.jsx';
 import { ScorecardView } from './ScorecardView.jsx';
 import { ConnectionStatus } from './ConnectionStatus.jsx';
 import { BallChip } from './BallChip.jsx';
+import { OverTimeline } from './OverTimeline.jsx';
 import { deriveScorecard } from '../scorecard.js';
 import { createInningsBuilder, makeSummary } from '../../../test/ballFactory.js';
 
@@ -95,7 +96,8 @@ describe('ConnectionStatus', () => {
     [{ status: 'error', reason: 'notFound' }, 'Live updates unavailable'],
   ])('labels %o as "%s"', (connection, label) => {
     render(<ConnectionStatus connection={connection} />);
-    expect(screen.getByText(label)).toBeInTheDocument();
+    expect(screen.getByText(label, { selector: 'span.truncate' })).toBeInTheDocument();
+    expect(document.querySelector('[aria-live="polite"]')).toHaveTextContent(label);
   });
 
   it('counts down to the next retry and offers to retry now', async () => {
@@ -104,5 +106,43 @@ describe('ConnectionStatus', () => {
     expect(screen.getByText('Reconnecting in 5s')).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Retry now' }));
     expect(retried).toBe(true);
+  });
+});
+
+// Regression tests from the PR #8 review.
+describe('review fixes', () => {
+  it('does not say "need 0 runs" once the target is reached but before the summary refresh', () => {
+    const reached = {
+      ...chaseSummary,
+      innings: [chaseSummary.innings[0], { ...chaseSummary.innings[1], runs: 170, overs: '15.1' }],
+      requiredRunRate: 0,
+    };
+    render(<Scorebug summary={reached} />);
+    expect(screen.queryByText(/need/)).not.toBeInTheDocument();
+  });
+
+  it('announces connection changes without reading out every countdown second', () => {
+    const { rerender } = render(<ConnectionStatus connection={{ status: 'reconnecting', retryAt: Date.now() + 4200 }} />);
+    const announcement = document.querySelector('[aria-live="polite"]');
+    expect(announcement.textContent).toBe('Reconnecting');
+    rerender(<ConnectionStatus connection={{ status: 'reconnecting', retryAt: Date.now() + 2200 }} />);
+    expect(announcement.textContent).toBe('Reconnecting');
+    expect(screen.getByText('Reconnecting in 3s')).toBeInTheDocument();
+    rerender(<ConnectionStatus connection={{ status: 'live' }} />);
+    expect(announcement.textContent).toBe('Live updates on');
+    // The visible pill is hidden from screen readers so the state isn't read twice.
+    expect(screen.getByText('Live updates on', { selector: 'span.truncate' }).closest('[aria-hidden="true"]')).not.toBeNull();
+  });
+
+  it('only points aria-controls at the ball list while it is shown', async () => {
+    const bowl = createInningsBuilder();
+    const balls = [bowl({ runs: 1 }), bowl({ runs: 4 })];
+    render(<OverTimeline balls={balls} summary={makeSummary({ balls })} liveFromSeq={Infinity} />);
+    const toggle = screen.getByRole('button', { name: /Ball by ball/ });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(toggle).not.toHaveAttribute('aria-controls');
+    await userEvent.click(toggle);
+    const controlled = toggle.getAttribute('aria-controls');
+    expect(document.getElementById(controlled)).not.toBeNull();
   });
 });

@@ -146,7 +146,12 @@ export function groupBallsIntoOvers(balls) {
     .sort((a, b) => a.innings - b.innings || a.over - b.over);
 }
 
-const EXTRAS_FIELD = { wide: 'wides', noBall: 'noBalls', bye: 'byes', legBye: 'legByes' };
+// Which innings extras counter each extra type adds to.
+export const EXTRAS_FIELD = { wide: 'wides', noBall: 'noBalls', bye: 'byes', legBye: 'legByes' };
+
+export function totalExtras(extras) {
+  return extras.wides + extras.noBalls + extras.byes + extras.legByes;
+}
 
 // Applies one live ball to the REST match summary, so the scorebug updates
 // without a request. Returns { summary, stale }: stale means the summary can
