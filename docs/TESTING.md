@@ -250,6 +250,72 @@ The automated test now simulates the failure with a write that throws inside the
 - **Gemini quota and model in production:** the live tests ran with the development key, which is on the free tier. Production needs a model and quota that fit chat, commentary and Ask (see [AI_INTEGRATION.md](AI_INTEGRATION.md#live-verification-against-the-real-api-2026-12-26)).
 - Chat, commentary and Ask the Match against Atlas and through Render.
 
+## Frontend (client)
+
+Tools: **Vitest 5** with **jsdom**, **Testing Library** (React, user-event, jest-dom), all in `client/`. Network calls never leave the test: the axios client gets a fake adapter, API modules are mocked, and the WebSocket is a fake class driven by fake timers.
+
+```powershell
+cd client
+npm test
+npm run lint
+```
+
+**Latest run (2026-12-26, after the PR #8 review fixes): 15 files, 191 tests, 191 passed, 0 failed.** ESLint: no problems. `npm run build`: succeeds. Before the review: 178 tests, all passing.
+
+| File | Tests | What is checked |
+|---|---|---|
+| `api/errors.test.js` | 5 | 400 message and `details[]`; 429 `retryAfterSeconds` from the body or the `Retry-After` header; non-JSON bodies; network vs timeout vs cancelled |
+| `api/client.test.js` | 6 | base URL; the current session's bearer token on every request; rejections are `ApiError`s; **a 401 on a request that carried a token triggers logout, a failed login (no token) does not**; handlers are removed only by their owner |
+| `api/matches.test.js` | 7 | `getMatch` finds a match case-insensitively or throws a 404 `ApiError`; paging follows `nextSince` while `hasMore` (1,234 balls → since 0, 500, 1000); **5,150 balls: only the 600-seq window is read (2 requests) and only the current cycle kept**; the window moves back when a 900-ball cycle started before it; short history starts at 0; a cycle that changed between requests; a match with no balls |
+| `features/match-centre/cricket.test.js` | 13 | overs formatting and parsing; run rate and required run rate rounding (same as the backend); end of innings (all out, overs, target); chip labels for every delivery type and wickets; a wide takes the next legal ball's position; over grouping with runs including extras; first ball of an innings; **live summary updates from `scoreAfter`**, ignoring already-counted balls, stale on innings/cycle change or innings end, required rate during a chase |
+| `features/match-centre/scorecard.test.js` | 9 | **wides are not balls faced; byes and leg byes are not charged to the bowler; run-outs are not credited**; the right player is out on a run-out; fall of wickets; maidens; **figures hidden when totals disagree, when a ball is missing from the middle, or when the log doesn't reach the first ball**; "syncing" while the log is briefly behind; other cycles ignored |
+| `features/match-centre/matchStore.test.js` | 14 | snapshot load; next ball applied; **duplicates ignored, including a whole replayed batch (state unchanged)**; duplicates inside a batch; **a gap is flagged, not applied**, and processing stops at it; new cycle resets the timeline; second innings marks the summary stale; a refreshed summary is reconciled with newer balls; a newer-cycle summary drops old balls; 404 vs other failures |
+| `features/match-centre/useMatchCentre.test.jsx` | 10 | snapshot then socket from the newest seq; **live balls are applied and `since` advances even when animation frames never run** (background tab); other matches' and non-ball messages ignored; **a gap makes the socket reconnect**; summary re-fetched after a reconnect and when the next innings starts; **4400 reloads from REST** and resets `since`; unknown match never opens a socket; socket stopped on unmount |
+| `live/matchSocket.test.js` | 22 | URL with `matchId` and `since`; backoff 1, 2, 4, 8, 15 s (cap) with ±20% jitter; status connecting → live; parsed messages passed on, malformed and `error` messages not; **reconnects use the latest `since`**; backoff resets after a message; `onReconnected` only after a reconnect; 1001 → 500 ms; **4404 never retried**; **4400 → reload then one reconnect, a second 4400 stops**; offline waits for `online`; no socket while offline; **tab visible again reconnects at once and cancels the pending retry**; healthy socket untouched; `reconnectNow` closes and reopens from the current `since`; **`stop()` ignores the old socket's late events** |
+| `features/match-centre/components/matchCentreComponents.test.jsx` | 15 | scorebug shows both teams, the batting side, the chase sentence, target and required rate; **no striker is ever shown**; result after completion; this over and the live announcement; chip descriptions; scorecard tables when consistent, **hidden with an explanation and a working reload when not**; connection pill labels and the retry countdown |
+| `features/auth/tokenStorage.test.js` | 5 | JWT payload decoding (base64url, malformed input); expiry with 30 s margin; save/read/clear; corrupt, expired or wrong-role sessions removed |
+| `features/auth/authValidation.test.js` | 4 | login checks; name trimmed and ≤ 50; password ≥ 6 characters and ≤ 72 **bytes** (25 "€" = 75 bytes is rejected); server details mapped to fields |
+| `features/auth/redirect.test.js` | 2 | same-site paths followed; absolute, protocol-relative, backslash, `javascript:` and auth-page targets refused |
+| `features/auth/authFlows.test.jsx` | 16 | **protected page → login → back to the page after logging in**; fan on `/admin` gets a 403 page, admin gets in; signed-in user kept off `/login`; expired stored session treated as signed out; login validation and focus; wrong credentials and network errors shown; password visibility toggle; signup with trimmed values; 409 on the email field; server details on fields; **logout on a protected page goes home**; **a 401 ends the session with a notice**; login in another tab is picked up; session ends when the token expires while open |
+| `features/theme/theme.test.jsx` | 1 | starts from the pre-paint attribute, toggles, sets `color-scheme`, saves the choice, cross-fade class applied |
+| `styles/contrast.test.js` | 62 | both theme blocks parsed from `index.css`; 29 text/background pairs per theme meet WCAG AA, plus white on the LIVE badge. It found two dark-mode reds (white text at 4.46:1 and 3.23:1); both were deepened to pass |
+
+**Mutation check (run, then restored):** removing the 150 ms timer fallback from the message batching made 3 `useMatchCentre` tests fail.
+
+**PR #8 review: bugs found by reading the code, each with a regression test that failed before the fix:**
+- The server sends `{ type: "error" }` before closing with 4400/4404/1011, and the socket counted that as a healthy connection. A 4400 could therefore loop (reload and reconnect with no delay), and repeated 1011s never backed off. Tests: error note before two 4400s gives one reload and then stops; repeated 1011s back off 1 s, 2 s, 4 s.
+- The backoff only reset when a ball arrived, so on an idle match a connection open for an hour reconnected after up to 15 s. Tests: a connection open for 60 s resets the backoff; a 2 s connection does not.
+- A reconnect requested while the 4400 reload was running opened a second socket with the rejected `since` (getting a second 4400 and giving up), and could leave a socket open; a leftover resync flag could skip one backoff. Tests: no socket opens during the reload, then exactly one opens with the new `since`; a replaced socket's late close is ignored and the next backoff applies.
+- A summary request already in flight when the second innings or a new cycle began cleared the stale flag, so the scorebug could keep the old innings (or never show the result). Tests: late innings-1 and previous-cycle summaries stay stale; a current one clears it.
+- Balls queued from the old connection could be applied after a 4400 reload. Test: a queued ball is dropped and no reconnect is triggered.
+- The chase line read "need 0 runs from N balls" between the winning ball and the summary refresh. Test: hidden once the target is reached.
+- Accessibility: the connection pill's countdown was announced every second, and over toggles pointed `aria-controls` at a missing element while collapsed. Tests: the live region says "Reconnecting" once and then "Live updates on"; `aria-controls` is set only while the list is shown.
+
+### Browser checks (run and observed, 2026-12-26)
+
+Against the **production backend** (Render), from `http://localhost:5173`:
+- The dashboard and match centre loaded the live demo match (38/0 after 5.2 overs, cycle 1). The WebSocket connected through Render (`wss://`) and the pill showed "Live updates on". The derived scorecard matched the official totals (batters 30 + 4 plus 4 extras = 38; bowlers' 35 conceded plus 3 leg byes = 38).
+- The first request hit the backend mid-restart (uptime 9 s) and showed the error state; "Try again" then loaded the data.
+- No new balls arrived while watching (`lastSeq` stayed at 33), so live updates could not be seen on production.
+
+Against a **local backend** (the real `server.js` on an in-memory replica set, simulator on, no real credentials):
+- Balls streamed into the scorebug, this-over strip and timeline; the innings change was picked up (summary re-fetched, chase shown) and the SIX ribbon appeared.
+- **Missed-ball recovery:** the socket was cut and reconnects blocked for about 10 s while the simulator kept bowling. The client retried after 1.1 s, 2.8 s and 7.4 s (backoff with jitter), with the pill counting down; every retry used `since` equal to the server's seq at the cut (89). After unblocking it reconnected, and the client showed exactly the server's 100 deliveries and the same 100/1 score.
+- The first run of that test exposed the background-tab bug (frames not firing, `since` stuck behind); it was fixed and re-run with the result above.
+- `online` event → immediate reconnect from the latest seq.
+- Signup (validation errors, focus, success), redirect back to the protected `/account`, fan on `/admin` → 403, login, and logout to the home page. The logout check also exposed a bug (logout landed on `/login`), fixed with the `/logout` route.
+
+**Signed-in pages (review):** `/account` and `/admin` with a long name and email, 7 widths × 2 themes. `/admin` overflowed by 5 px at 320 px once its match list loaded (the truncated title made its grid row too wide); fixed with `min-w-0` and re-checked.
+
+**Responsive sweep:** 7 pages (`/`, match centre Live/Scorecard/Info, `/login`, `/signup`, a 404) × 7 widths (320, 375, 430, 768, 1024, 1280, 1920) × 2 themes = 98 page loads, measuring `scrollWidth − clientWidth`. The first sweep found 17–25 px of overflow at 320 px on every page ("Sign up" in the header was meant to be hidden but its `inline-flex` class won over `hidden`); after the fix all 98 loads have **0 px** of horizontal overflow. Screenshots were also reviewed at 375 px (light) and desktop (both themes).
+
+### Frontend: not yet verified
+- Live ball updates against production (the production simulator was idle).
+- The deployed frontend on Vercel, including CORS from the Vercel origin and the CSP headers.
+- Real devices and Safari/Firefox (checks ran in the desktop app's Chromium-based browser).
+- Screen reader testing beyond the automated semantics checks.
+- `prefers-reduced-motion` in a real browser (the CSS rules are in place; not emulated).
+
 ## Planned test areas
 
-The React frontend (Module 10) and deployment checks (Module 11).
+Frontend Batches 2 and 3, a full end-to-end phase (Playwright across viewports and themes), and deployment checks (Module 11).

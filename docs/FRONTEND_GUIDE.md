@@ -1,3 +1,245 @@
 # Frontend Guide
 
-**Status: not started.** The `client/` React + Vite app will be created after the core backend modules.
+**Status:** Batch 1 is done: foundation, themes, authentication, dashboard, live match centre and WebSocket live updates. Batch 2 (predictions, fan chat, AI commentary, Ask the Match) and Batch 3 (polish) have not started.
+
+The client lives in `client/`. It is a single-page React app built with Vite and served as static files (Vercel). It talks to the backend only through the documented REST API and the `/ws` WebSocket; nothing in the backend was changed for it.
+
+## Stack
+
+| Package | Why it is here |
+|---|---|
+| `react`, `react-dom` 19 | UI |
+| `react-router` 7 | Routes, nested match-centre tabs, `viewTransition` page transitions. Version 7 because 8 needs Node 22.22+, and the development machine runs 22.15. |
+| `axios` | One client with interceptors: bearer token, error normalisation, logout on 401 |
+| `@fontsource/barlow`, `@fontsource/barlow-condensed` | Self-hosted fonts (Latin subset only), so there is no Google Fonts request and no layout shift |
+| `tailwindcss` 4 + `@tailwindcss/vite` | Utility CSS configured in CSS (`@theme`), mapped onto CSS-variable themes |
+| `vitest`, `jsdom`, Testing Library | Unit and component tests (see [TESTING.md](TESTING.md#frontend-client)) |
+| `eslint` + react-hooks + react-refresh | Hook rules, which matter for the socket and effect code |
+
+Left out on purpose: Redux/Zustand (contexts and one reducer per match are enough), TanStack Query (live data comes over the WebSocket), Framer Motion (CSS covers the motion), Socket.IO (the backend uses plain `ws`), UI kits, `jwt-decode` (three lines), date libraries (`Intl`).
+
+## Running it
+
+```powershell
+cd client
+npm install
+copy .env.example .env.local
+npm run dev
+```
+
+| Variable | Example | Notes |
+|---|---|---|
+| `VITE_API_BASE_URL` | `https://krikbuzz-live-bnul.onrender.com/api` | Includes `/api` |
+| `VITE_WS_BASE_URL` | `wss://krikbuzz-live-bnul.onrender.com/ws` | `ws://` locally |
+
+In development both default to the local backend (`http://localhost:5000`). A production build without them renders a "Configuration error" screen instead of calling localhost. Dev and preview servers use port 5173 because that is the backend's default `CLIENT_ORIGIN` (CORS).
+
+| Script | What it does |
+|---|---|
+| `npm run dev` | Vite dev server on 5173 |
+| `npm run build` | Production build into `dist/` |
+| `npm run preview` | Serves `dist/` on 5173 |
+| `npm test` | Vitest, once |
+| `npm run lint` | ESLint |
+
+## Folder structure
+
+```
+client/
+├── index.html                 loads /theme-init.js before the bundle
+├── public/
+│   ├── theme-init.js          sets data-theme before the first paint (no flash)
+│   └── favicon.svg
+├── vercel.json                SPA rewrite + security headers
+├── vite.config.js             Vite + Tailwind plugin + Vitest config
+└── src/
+    ├── main.jsx               fonts, CSS, <App/>
+    ├── App.jsx                ThemeProvider → AuthProvider → RouterProvider
+    ├── app/                   router.jsx, NotFoundPage, RouteError
+    ├── config/env.js          VITE_* variables, config error detection
+    ├── api/                   client.js (axios), errors.js (ApiError), auth.js, matches.js
+    ├── live/matchSocket.js    native WebSocket client (no React)
+    ├── features/
+    │   ├── auth/              AuthProvider, tokenStorage, RouteGuards, LogoutRoute, Login/Signup pages
+    │   ├── theme/             ThemeProvider, themeStorage
+    │   ├── matches/           DashboardPage, FeaturedMatch, MatchRow, useMatchList
+    │   ├── match-centre/      MatchCentrePage + tabs, useMatchCentre, matchStore (reducer),
+    │   │                      cricket.js and scorecard.js (pure rules), components/
+    │   ├── account/           AccountPage (protected)
+    │   └── admin/             AdminPage (admin only)
+    ├── components/            Button, TextField, StatusBadge, LiveDot, Skeleton,
+    │                          EmptyState/ErrorState/Notice, SectionHeading, Logo, ThemeToggle, icons
+    ├── layouts/AppShell.jsx   header, navigation, session notice, footer
+    ├── hooks/                 usePageTitle, useDocumentVisible, useNow
+    ├── lib/                   cx, format (Intl), storage (safe localStorage)
+    ├── styles/index.css       tokens, both themes, motion rules
+    └── test/                  setup, ball factory, test JWTs
+```
+
+Feature folders own their components, hooks and logic. Cricket rules (`cricket.js`, `scorecard.js`) and the socket (`matchSocket.js`) are plain JavaScript with no React, so they are tested directly.
+
+## Routes
+
+| Path | Page | Access |
+|---|---|---|
+| `/` | Dashboard: featured match (live), other matches by status | public |
+| `/matches/:matchId` | Match centre, **Live** tab (ball-by-ball timeline) | public |
+| `/matches/:matchId/scorecard` | Scorecard tab | public |
+| `/matches/:matchId/info` | Match information tab | public |
+| `/login`, `/signup` | Auth pages | signed-out only (`GuestOnly`) |
+| `/account` | Profile and session | signed in (`RequireAuth`) |
+| `/admin` | Start / resume a simulation | admin (`RequireAuth` + `RequireRole`) |
+| `/logout` | Ends the session, goes home | anyone |
+| `*` | 404 | public |
+
+Following a match is public, like the API. Batch 2 adds fan-only actions (predictions, chat) inside the match centre; signed-out visitors will see a "Log in to …" prompt there rather than a blocked page.
+
+## Design system
+
+**Identity:** a broadcast scorebug meets the India jersey. Condensed uppercase headings, tabular figures so scores never jitter, dense but calm layouts. Borders separate content instead of stacks of shadowed cards. Corners are 4–8 px; only ball chips are round, because balls are.
+
+**Typography:** Barlow Condensed 500/600/700 for headings, scores, overs and labels (`font-display`); Barlow 400–700 for body text (`font-sans`). Every number uses `tabular-nums`.
+
+**Tokens:** all colours are CSS variables in `src/styles/index.css`, defined once for `:root` (light) and once for `[data-theme='dark']`, and exposed to Tailwind with `@theme inline` as semantic utilities (`bg-surface`, `text-ink`, `text-saffron-ink`, `bg-bug`…). Components never use raw colours, so a theme is changed in one place.
+
+| Token | Light | Dark | Used for |
+|---|---|---|---|
+| `canvas` / `surface` / `surface-2` / `surface-3` | `#f4f6fa` / `#ffffff` / `#edf1f8` / `#e1e7f1` | `#060d1a` / `#0c1526` / `#121e33` / `#1a2841` | page, panels, raised areas |
+| `line` / `line-strong` | `#d5ddea` / `#b4c1d6` | `#22314a` / `#34476a` | borders |
+| `ink` / `ink-2` / `muted` | `#0a1730` / `#2e3d57` / `#55647d` | `#f2f5fa` / `#c8d2e3` / `#94a4bf` | text |
+| `brand` / `brand-fill` | `#1846b4` / `#1846b4` | `#6ea2ff` / `#2b62d9` | India-jersey blue: links, active tab / buttons, four chips |
+| `saffron` / `saffron-ink` | `#ff9933` / `#9a4c05` | `#ffa94d` / `#ffb86b` | six chips, highlights / saffron text |
+| `green` / `green-ink` | `#138808` / `#0d6a05` | `#36c46b` / `#5ad888` | "live updates on", "not out" |
+| `wicket` / `live` | `#c8102e` / `#d7263d` | `#db2c46` / `#db2c46` | wickets, errors / LIVE badge |
+| `bug`, `bug-2`, `bug-ink`, `bug-muted`, `bug-accent` | navy band in both themes | slightly deeper navy | the scorebug |
+
+`src/styles/contrast.test.js` parses both blocks and checks 29 text/background pairs per theme against WCAG AA (4.5:1 for text). It caught two dark-mode reds that were too light for white text; they were deepened.
+
+**Dark mode is its own palette, not an inversion:** navy surfaces get lighter as they rise (instead of shadows), the blue is brighter for text and deeper for button fills, saffron and green are retuned for a dark background, and secondary text is a softer white.
+
+**Signature components:**
+- **Scorebug** (`Scorebug.jsx`): both teams with code tiles, the batting side emphasised in saffron, big score and overs, run rate, target and required rate during a chase ("Chennai Chargers need 42 runs from 26 balls"), an overs progress bar, and this over as ball chips. A short FOUR/SIX/WICKET ribbon appears for live boundaries and wickets.
+- **Ball chips** (`BallChip.jsx`): solid dot for a dot ball, runs in neutral chips, 4 in blue, 6 in saffron, W in red, extras outlined (`1wd`, `nb`, `4nb`, `2b`, `1lb`). Each has a full screen-reader description ("5.3: OUT, K. Rao (Caught)").
+- **Over timeline** (`OverTimeline.jsx`): overs newest first under their innings, bowler, runs and wickets per over, and an expandable ball-by-ball list with the score after each ball. The 8 latest overs show first; "Show all" reveals the rest.
+- **Tricolour rule:** a 3 px saffron/white/green line at the top of the header and on the logo tile; the only flag element.
+- **Chakra loader:** a 24-spoke wheel used as the spinner (static under reduced motion).
+
+## Themes
+
+1. `public/theme-init.js` runs in `<head>` before the bundle: it reads `localStorage['krikbuzz-theme']`, falls back to `prefers-color-scheme`, and sets `data-theme` and `color-scheme` on `<html>`. The page is painted in the right theme from the first frame. It is an external file, not an inline script, so the Content-Security-Policy can stay `script-src 'self'`.
+2. `ThemeProvider` starts from that attribute, follows the OS setting until the user chooses, saves an explicit choice, and syncs across tabs (`storage` event).
+3. Switching adds `.theme-switching` to `<html>` for 260 ms, which cross-fades colours. Elements never carry a permanent `transition: all`, which would slow every live update.
+
+## Authentication
+
+- **Storage:** the backend issues a 7-day bearer JWT with no cookies, refresh tokens or `/me` endpoint, so `{ token, user }` from login/signup is kept in `localStorage` (`krikbuzz-session`). The risk of XSS reading it is reduced by React's escaping, no `dangerouslySetInnerHTML` anywhere, and a strict CSP on Vercel.
+- **Startup:** `readSession()` drops corrupt, malformed or expired sessions (expiry read from the JWT `exp`, with 30 s of margin). The payload is never trusted for anything else.
+- **During use:** `AuthProvider` ends the session when the token expires while the page is open, and on any **401 from a request that carried a token** (the axios interceptor calls its handler). A 401 from login itself ("Invalid email or password") carries no token and is shown on the form. Sessions sync across tabs.
+- **Guards:** `RequireAuth` redirects to `/login` and remembers where the user came from; after login they go back there (`safeRedirectPath` only accepts same-site paths, never `//host` or the auth pages). `RequireRole` shows a 403 page. `GuestOnly` keeps signed-in users off the auth pages.
+- **Forms:** client checks mirror the backend (name 1–50 characters after trimming, valid email, password 6 characters to 72 **bytes**, measured with `TextEncoder`). Server `details[]` are mapped to their fields, 409 goes on the email field, the first invalid field gets focus, and errors are linked with `aria-describedby`.
+- **Logout** goes through `/logout`: logging out while still on a protected page would make `RequireAuth` redirect to `/login` instead of home.
+
+## REST integration
+
+`api/client.js` creates one axios instance (15 s timeout, JSON). Every failure becomes an `ApiError` with `kind` (`http`, `network`, `timeout`, `cancelled`), `status`, the server's `message`, `details[]` and `retryAfterSeconds` (429). Screens use the shared `ErrorState`, which shows a "no connection" icon for network failures and timeouts.
+
+| Need | How |
+|---|---|
+| Match list | `GET /api/matches`, refreshed every 20 s while the tab is visible; a failed refresh keeps the last list and shows a notice |
+| One match | There is **no single-match endpoint**, so `getMatch(id)` reads the list (at most 100 matches) and returns a 404 `ApiError` if the ID is missing |
+| Current-cycle balls | `loadCycleBalls()` starts **600 seqs before `lastSeq`** (one 20-over cycle is at most about 320 deliveries), follows `nextSince` while `hasMore` is true, and moves the window back (up to 3 times) only if the oldest ball read is still in the current cycle and is not the first ball of the match. It never pages from seq 0, which on a long-running demo would be tens of thousands of balls. |
+| Scorecard | There is **no scorecard endpoint**; see below |
+| Admin | `POST /api/matches/:id/simulate` from `/admin` |
+
+## Live data (WebSocket)
+
+```
+useMatchCentre(matchId)
+  1. REST snapshot: summary + current-cycle balls → reducer 'load/success'
+  2. MatchSocket(wss://…/ws?matchId=…&since=<newest seq loaded>)
+       server replays anything newer, then streams live balls
+  3. ball messages → queue → one 'balls/received' dispatch per frame (or 150 ms)
+  4. reducer: seq <= lastSeq → ignored (duplicate)
+              seq == lastSeq+1 → applied (timeline + scorebug via scoreAfter)
+              seq >  lastSeq+1 → gapDetected → socket.reconnectNow() from lastSeq
+  5. innings/cycle change or innings end → summary marked stale → GET /api/matches (at most every 2 s)
+  6. after every reconnect → GET /api/matches (REST recovery)
+```
+
+**`matchSocket.js`** (no React) owns the connection:
+
+| Event | Behaviour |
+|---|---|
+| close 4404 | "Live updates unavailable"; never retried |
+| close 4400 | usually a `since` ahead of the server (database reset): reload the snapshot over REST, reconnect once with the new `since` (reconnect requests during the reload wait for it); a second 4400 stops |
+| close 1001 (deploy/restart) | reconnect after 500 ms |
+| any other close | backoff 1 s, 2 s, 4 s, 8 s, then 15 s, ±20% jitter; reset once a ball arrives, or when a connection that stayed open for 10 s or more drops (an idle match sends nothing). The server's `{ type: "error" }` note before a 4400/4404/1011 close does **not** count as a healthy connection |
+| browser `offline` | "Offline: waiting for network"; no retries until `online` |
+| browser `online`, tab visible again | reconnect at once (a pending backoff is cancelled) |
+| `stop()` (unmount) | closes the socket; its late events are ignored (generation counter), which also makes React StrictMode's double mount safe |
+| a new connection while one is open or closing | the old socket is detached and closed first, so there is never more than one (e.g. a reconnect requested during the 4400 reload) |
+
+Every reconnect uses `since = lastSeq` from the store, so the server sends exactly the missed balls; balls still queued from the old connection are dropped when a 4400 forces a reload. The connection pill (`ConnectionStatus`) shows Connecting / Live updates on / Reconnecting in Ns (with "Retry now") / Offline / paused. Screen readers hear each change of state once, through a separate live region without the per-second countdown.
+
+**Why the batch flushes on a timer too:** the first version flushed only on `requestAnimationFrame`. A browser test showed that frames don't run in a background tab, so the store, and therefore the `since` used for reconnecting, fell behind the balls already received. The flush now runs on the next frame **or** after 150 ms, whichever comes first; a hook test stubs frames that never fire to keep it that way.
+
+The scorebug updates from each ball's `scoreAfter` (`applyBallToSummary`); target, result and status come from the server summary, fetched again when an innings or cycle changes or an innings may have ended. A fresh summary is reconciled with balls that arrived after it was read, and stays marked stale (so it is fetched again) if it predates an innings or cycle change the client has already seen. The "need X runs" line is hidden once the target is reached, until the summary brings the result.
+
+## Derived scorecard
+
+`scorecard.js` builds batting, bowling and fall of wickets from the current cycle's balls with the backend's own rules (`matchFacts.js`): a wide is not a ball faced; byes and leg byes are not charged to the bowler; a run-out is not credited to the bowler. Strike rate, economy and maidens are calculated from those figures.
+
+Before anything is shown, each innings is checked against the server's totals: runs, wickets, legal balls and all four extras, plus an unbroken seq run that reaches the first ball of the match. The result is:
+
+- `consistent`: figures shown, with a note that they are calculated from the ball log;
+- `syncing`: the log is briefly behind the scoreboard (a skeleton, no numbers);
+- `inconsistent`: figures **hidden**, with an explanation and a "Reload match data" button. Team totals still come straight from the server.
+
+**Not shown:** the striker and non-striker. The balls record the batter who faced each delivery, but not who is on strike, so the UI says "not out" and never marks a striker.
+
+## Responsive layout
+
+Mobile first. Checked with an automated overflow sweep at 320, 375, 430, 768, 1024, 1280 and 1920 px, on 7 pages, in both themes (98 page loads): no horizontal overflow (see TESTING.md).
+
+- **Under 400 px:** the header keeps the logo, theme toggle and "Log in"; "Sign up" is hidden. Scorebug stats use two columns.
+- **Phones and tablets:** one column. The match-centre tab bar is **sticky** under the header and carries a mini score (`CC 121/5 (16.3)`), so the score stays visible while scrolling the timeline. Wide tables scroll inside their own container.
+- **1024 px and up:** a two-column match centre with a sticky right rail (innings summary, match facts). In Batch 2 the rail is where chat goes.
+- Content is capped at 1440 px and centred. `min-w-0` on flex/grid children, truncation for team names, `break-words` for user-supplied text. There are no fixed widths, and vertical scrolling is never disabled.
+
+## Motion
+
+CSS only (transform and opacity):
+
+| Moment | Animation |
+|---|---|
+| Live indicator | 2 s pulse ring on the dot |
+| Score change | the score slides up into place (`key` on runs/wickets) |
+| New ball chip | pops in (260 ms); balls from the initial load don't animate |
+| Boundary / wicket | FOUR / SIX / WICKET ribbon on the scorebug for about 3 s |
+| Page and tab changes | React Router `viewTransition` cross-fade (160 ms) |
+| Theme switch | 220 ms colour cross-fade during the switch only |
+| Loading | skeletons shaped like the real layout, with a shimmer |
+
+`prefers-reduced-motion: reduce` turns animations and transitions off and disables view transitions; state changes remain visible through colour and text, and the event ribbon stays visible for its full duration.
+
+## Accessibility
+
+Skip link; landmarks (`header`, `nav`, `main`, `aside`, `footer`); one `h1` per page; labelled form fields with `aria-invalid` and `aria-describedby`; focus moved to the first invalid field; visible focus rings; `aria-current` on the active tab and breadcrumb; `aria-expanded` on over disclosures; screen-reader text for every ball chip; a polite live region announcing the latest ball and score; table captions and `scope`; the WCAG AA contrast test above.
+
+## Deployment (Vercel)
+
+- Project root `client/`, build `npm run build`, output `dist/` (also in `vercel.json`).
+- Set `VITE_API_BASE_URL` and `VITE_WS_BASE_URL` in the Vercel project.
+- `vercel.json` rewrites every path to `/index.html` (deep links such as `/matches/demo/scorecard` work; real files are served first) and sets security headers: a CSP that allows connections only to the app and the Render backend (`https://` and `wss://`), `nosniff`, a referrer policy and a permissions policy. **If the backend URL changes, update `connect-src` in `vercel.json` too.** Hashed assets are cached for a year.
+- **Backend change needed (configuration only):** add the Vercel origin to `CLIENT_ORIGIN` on Render (comma-separated, keep `http://localhost:5173`). Until then the deployed frontend's requests are blocked by CORS. Vercel preview URLs change per deployment, so previews can't call the API unless their origin is added too.
+
+## Known limitations and backend gaps (Batch 1)
+
+| Limitation | Impact | Handling / proposal |
+|---|---|---|
+| No single-match endpoint | the match centre reads the whole list (≤ 100 matches) | acceptable at this size; a `GET /api/matches/:id` would be a small backend addition if the list grows |
+| No scorecard endpoint | figures are derived client-side | same rules as the server, checked against server totals, hidden when they disagree |
+| No striker information | can't show who is on strike | not shown |
+| No GET for a fan's own predictions | Batch 2 (predictions) | to be decided before F4; proposal: `GET /api/matches/:id/predictions/me` |
+| Production simulator looked idle during development (lastSeq stayed at 33) | no live balls on production | set `SIMULATOR_ENABLED=true` on Render or start it from `/admin` |
+| Bundle 456 KB (144 KB gzipped) in one chunk | first load | route-level code splitting is planned for Batch 3 |

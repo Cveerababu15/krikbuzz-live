@@ -1,0 +1,305 @@
+@import 'tailwindcss';
+
+/* Dark mode follows the data-theme attribute set by public/theme-init.js and
+   ThemeProvider, not the OS setting directly, so a user's choice wins. */
+@custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
+
+/* ------------------------------------------------------------------------
+   Design tokens. Components only use the semantic utilities generated from
+   @theme below (bg-surface, text-ink, ...), never raw colours, so each theme
+   is defined in exactly one place. src/styles/contrast.test.js parses these
+   blocks and checks the text/background pairs against WCAG AA.
+   ------------------------------------------------------------------------ */
+:root {
+  --kb-canvas: #f4f6fa;
+  --kb-surface: #ffffff;
+  --kb-surface-2: #edf1f8;
+  --kb-surface-3: #e1e7f1;
+  --kb-line: #d5ddea;
+  --kb-line-strong: #b4c1d6;
+  --kb-ink: #0a1730;
+  --kb-ink-2: #2e3d57;
+  --kb-muted: #55647d;
+
+  --kb-brand: #1846b4;
+  --kb-brand-strong: #0f3282;
+  --kb-brand-fill: #1846b4;
+  --kb-brand-soft: #e5ecfa;
+  --kb-on-brand: #ffffff;
+
+  --kb-saffron: #ff9933;
+  --kb-saffron-ink: #9a4c05;
+  --kb-saffron-soft: #fff0e0;
+  --kb-on-saffron: #1f1100;
+
+  --kb-green: #138808;
+  --kb-green-ink: #0d6a05;
+  --kb-green-soft: #e3f3e1;
+
+  --kb-wicket: #c8102e;
+  --kb-wicket-ink: #b00d28;
+  --kb-wicket-soft: #fce7ea;
+  --kb-on-wicket: #ffffff;
+  --kb-live: #d7263d;
+
+  /* Broadcast scorebug: a deep navy band in both themes. */
+  --kb-bug: #0b1f4d;
+  --kb-bug-2: #132b63;
+  --kb-bug-line: #24407f;
+  --kb-bug-ink: #ffffff;
+  --kb-bug-muted: #b3c2e0;
+  --kb-bug-accent: #ffa94d;
+
+  --kb-shadow: 0 1px 2px rgb(10 23 48 / 0.06), 0 1px 1px rgb(10 23 48 / 0.04);
+}
+
+[data-theme='dark'] {
+  --kb-canvas: #060d1a;
+  --kb-surface: #0c1526;
+  --kb-surface-2: #121e33;
+  --kb-surface-3: #1a2841;
+  --kb-line: #22314a;
+  --kb-line-strong: #34476a;
+  --kb-ink: #f2f5fa;
+  --kb-ink-2: #c8d2e3;
+  --kb-muted: #94a4bf;
+
+  --kb-brand: #6ea2ff;
+  --kb-brand-strong: #9cc0ff;
+  --kb-brand-fill: #2b62d9;
+  --kb-brand-soft: #14294f;
+  --kb-on-brand: #ffffff;
+
+  --kb-saffron: #ffa94d;
+  --kb-saffron-ink: #ffb86b;
+  --kb-saffron-soft: #33210d;
+  --kb-on-saffron: #1f1100;
+
+  --kb-green: #36c46b;
+  --kb-green-ink: #5ad888;
+  --kb-green-soft: #0f2c1c;
+
+  --kb-wicket: #db2c46;
+  --kb-wicket-ink: #ff7a8a;
+  --kb-wicket-soft: #3a1219;
+  --kb-on-wicket: #ffffff;
+  --kb-live: #db2c46;
+
+  --kb-bug: #0a1a3d;
+  --kb-bug-2: #10244f;
+  --kb-bug-line: #23407a;
+  --kb-bug-ink: #ffffff;
+  --kb-bug-muted: #a9b9da;
+  --kb-bug-accent: #ffa94d;
+
+  --kb-shadow: 0 1px 2px rgb(0 0 0 / 0.4);
+}
+
+@theme inline {
+  --color-canvas: var(--kb-canvas);
+  --color-surface: var(--kb-surface);
+  --color-surface-2: var(--kb-surface-2);
+  --color-surface-3: var(--kb-surface-3);
+  --color-line: var(--kb-line);
+  --color-line-strong: var(--kb-line-strong);
+  --color-ink: var(--kb-ink);
+  --color-ink-2: var(--kb-ink-2);
+  --color-muted: var(--kb-muted);
+  --color-brand: var(--kb-brand);
+  --color-brand-strong: var(--kb-brand-strong);
+  --color-brand-fill: var(--kb-brand-fill);
+  --color-brand-soft: var(--kb-brand-soft);
+  --color-on-brand: var(--kb-on-brand);
+  --color-saffron: var(--kb-saffron);
+  --color-saffron-ink: var(--kb-saffron-ink);
+  --color-saffron-soft: var(--kb-saffron-soft);
+  --color-on-saffron: var(--kb-on-saffron);
+  --color-green: var(--kb-green);
+  --color-green-ink: var(--kb-green-ink);
+  --color-green-soft: var(--kb-green-soft);
+  --color-wicket: var(--kb-wicket);
+  --color-wicket-ink: var(--kb-wicket-ink);
+  --color-wicket-soft: var(--kb-wicket-soft);
+  --color-on-wicket: var(--kb-on-wicket);
+  --color-live: var(--kb-live);
+  --color-bug: var(--kb-bug);
+  --color-bug-2: var(--kb-bug-2);
+  --color-bug-line: var(--kb-bug-line);
+  --color-bug-ink: var(--kb-bug-ink);
+  --color-bug-muted: var(--kb-bug-muted);
+  --color-bug-accent: var(--kb-bug-accent);
+  --shadow-panel: var(--kb-shadow);
+}
+
+@theme {
+  --font-sans: 'Barlow', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-display: 'Barlow Condensed', 'Barlow', ui-sans-serif, system-ui, sans-serif;
+
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+
+  --breakpoint-xs: 25rem; /* 400px: large phones */
+
+  --animate-live-pulse: live-pulse 2s ease-out infinite;
+  --animate-ball-in: ball-in 260ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  --animate-score-pop: score-pop 360ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  --animate-fade-up: fade-up 220ms ease-out both;
+  --animate-shimmer: shimmer 1.6s linear infinite;
+  --animate-chakra: chakra-spin 1.4s linear infinite;
+
+  @keyframes live-pulse {
+    0% {
+      box-shadow: 0 0 0 0 color-mix(in srgb, var(--kb-live) 60%, transparent);
+    }
+    70% {
+      box-shadow: 0 0 0 6px color-mix(in srgb, var(--kb-live) 0%, transparent);
+    }
+    100% {
+      box-shadow: 0 0 0 0 color-mix(in srgb, var(--kb-live) 0%, transparent);
+    }
+  }
+  @keyframes ball-in {
+    from {
+      opacity: 0;
+      transform: translateY(6px) scale(0.85);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+  @keyframes score-pop {
+    from {
+      opacity: 0.2;
+      transform: translateY(35%);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+  @keyframes fade-up {
+    from {
+      opacity: 0;
+      transform: translateY(4px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+  @keyframes shimmer {
+    from {
+      background-position: 200% 0;
+    }
+    to {
+      background-position: -200% 0;
+    }
+  }
+  @keyframes chakra-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+}
+
+@layer base {
+  html {
+    background-color: var(--kb-canvas);
+    color: var(--kb-ink);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    -webkit-text-size-adjust: 100%;
+  }
+  body {
+    min-height: 100dvh;
+    overflow-x: hidden;
+  }
+  #root {
+    min-height: 100dvh;
+    display: flex;
+    flex-direction: column;
+  }
+  :focus-visible {
+    outline: 2px solid var(--kb-brand);
+    outline-offset: 2px;
+  }
+  ::selection {
+    background: color-mix(in srgb, var(--kb-brand) 25%, transparent);
+  }
+}
+
+@layer components {
+  /* Thin saffron / white / green rule: the only flag element in the UI. */
+  .tricolour-rule {
+    height: 3px;
+    background: linear-gradient(
+      90deg,
+      var(--kb-saffron) 0 33.33%,
+      #ffffff 33.33% 66.66%,
+      var(--kb-green) 66.66% 100%
+    );
+  }
+  [data-theme='dark'] .tricolour-rule {
+    background: linear-gradient(
+      90deg,
+      var(--kb-saffron) 0 33.33%,
+      #e9eef7 33.33% 66.66%,
+      var(--kb-green) 66.66% 100%
+    );
+  }
+  .skeleton {
+    background: linear-gradient(
+      90deg,
+      var(--kb-surface-2) 25%,
+      var(--kb-surface-3) 50%,
+      var(--kb-surface-2) 75%
+    );
+    background-size: 200% 100%;
+    animation: var(--animate-shimmer);
+    border-radius: var(--radius-sm);
+  }
+  .scroll-x-hidden {
+    scrollbar-width: none;
+  }
+  .scroll-x-hidden::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+/* Theme switching: colours cross-fade only while the switch happens, so
+   elements never carry a permanent transition that slows live updates. */
+html.theme-switching,
+html.theme-switching *,
+html.theme-switching *::before,
+html.theme-switching *::after {
+  transition:
+    background-color 220ms ease,
+    border-color 220ms ease,
+    color 220ms ease,
+    fill 220ms ease !important;
+}
+
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 160ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
+}
