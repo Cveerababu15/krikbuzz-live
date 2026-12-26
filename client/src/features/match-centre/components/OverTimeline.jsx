@@ -5,6 +5,7 @@ import { ChevronDownIcon } from '../../../components/icons/index.jsx';
 import { ballLabel, describeBall, groupBallsIntoOvers } from '../cricket.js';
 import { BallChip } from './BallChip.jsx';
 import { AiBadge } from '../../commentary/AiBadge.jsx';
+import { commentaryDisplayText } from '../../commentary/commentaryStore.js';
 
 const INITIAL_OVERS = 8;
 const DETAIL_KIND_CLASS = {
@@ -64,7 +65,7 @@ function OverGroup({ over, expanded, onToggle, liveFromSeq, inProgress, commenta
                   {line ? (
                     // The ball's commentary line, when it has one.
                     <span className="min-w-0 text-ink-2">
-                      <span className="break-words">{line.text}</span>
+                      <span className="break-words">{commentaryDisplayText(line, ball)}</span>
                       {line.source === 'ai' ? (
                         <span className="ml-2 inline-block align-middle">
                           <AiBadge />

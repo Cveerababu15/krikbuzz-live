@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { commentaryReducer, initialCommentaryState, selectCommentaryFeed, selectPendingBall } from './commentaryStore.js';
+import { commentaryDisplayText, commentaryReducer, initialCommentaryState, selectCommentaryFeed, selectPendingBall } from './commentaryStore.js';
 import { createInningsBuilder } from '../../test/ballFactory.js';
 
 const line = (seq, source = 'template', text = `line ${seq}`) => ({ seq, text, source, createdAt: '2026-12-26T10:00:00.000Z' });
@@ -81,5 +81,37 @@ describe('selectors', () => {
     expect(selectPendingBall(balls, { pendingSeq: 12, lines: { 12: line(12) } })).toBeNull();
     expect(selectPendingBall(balls, { pendingSeq: 40, lines: {} })).toBeNull();
     expect(selectPendingBall(balls, { pendingSeq: null, lines: {} })).toBeNull();
+  });
+});
+
+// Regression: template lines start with the over number the ball chip already shows.
+describe('commentaryDisplayText', () => {
+  const bowl = createInningsBuilder();
+  for (let index = 0; index < 13; index += 1) bowl(); // move to over 2
+  const ball = bowl({ runs: 1 }); // 2.2
+
+  it('drops the leading over number from a template line', () => {
+    expect(commentaryDisplayText({ source: 'template', text: '2.2 Nikhil Desai to Siddharth Varma, 1 run. 55/1' }, ball)).toBe(
+      'Nikhil Desai to Siddharth Varma, 1 run. 55/1',
+    );
+    expect(commentaryDisplayText({ source: 'template', text: '2.2 FOUR. 60/1' }, ball)).toBe('FOUR. 60/1');
+  });
+
+  it('never changes AI lines, even when they start with the over number', () => {
+    const text = '2.2 Desai finds the gap and they scamper through for one.';
+    expect(commentaryDisplayText({ source: 'ai', text }, ball)).toBe(text);
+  });
+
+  it('only removes the exact label of this ball, followed by a space', () => {
+    expect(commentaryDisplayText({ source: 'template', text: '2.3 Desai to Varma, no run. 55/1' }, ball)).toBe('2.3 Desai to Varma, no run. 55/1');
+    expect(commentaryDisplayText({ source: 'template', text: '12.2 Desai to Varma, no run. 55/1' }, ball)).toBe('12.2 Desai to Varma, no run. 55/1');
+    expect(commentaryDisplayText({ source: 'template', text: '2.25 runs' }, ball)).toBe('2.25 runs');
+    expect(commentaryDisplayText({ source: 'template', text: 'Desai to Varma, 1 run. 55/1' }, ball)).toBe('Desai to Varma, 1 run. 55/1');
+  });
+
+  it('leaves the stored line untouched', () => {
+    const line = { seq: ball.seq, source: 'template', text: '2.2 Desai to Varma, 1 run. 55/1' };
+    commentaryDisplayText(line, ball);
+    expect(line.text).toBe('2.2 Desai to Varma, 1 run. 55/1');
   });
 });

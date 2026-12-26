@@ -264,7 +264,7 @@ npm test
 npm run lint
 ```
 
-**Latest run (2026-12-26, Batch 2 foundation + F7 commentary): 20 files, 236 tests, 236 passed, 0 failed** (3 full runs in a row). ESLint: no problems. `npm run build`: succeeds (JS 465 KB, 147 KB gzipped). Before Batch 2: 191 tests (after the PR #8 review); before that review: 178.
+**Latest run (2026-12-26, Batch 2 foundation + F7 commentary, after the over-number display fix): 20 files, 243 tests, 243 passed, 0 failed.** Before that fix: 236 tests (3 full runs in a row). ESLint: no problems. `npm run build`: succeeds (JS 465 KB, 147 KB gzipped). Before Batch 2: 191 tests (after the PR #8 review); before that review: 178.
 
 | File | Tests | What is checked |
 |---|---|---|

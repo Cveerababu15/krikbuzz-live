@@ -7,7 +7,7 @@ import { cx } from '../../lib/cx.js';
 import { ballLabel } from '../match-centre/cricket.js';
 import { BallChip } from '../match-centre/components/BallChip.jsx';
 import { AiBadge } from './AiBadge.jsx';
-import { selectCommentaryFeed, selectPendingBall } from './commentaryStore.js';
+import { commentaryDisplayText, selectCommentaryFeed, selectPendingBall } from './commentaryStore.js';
 
 const INITIAL_ITEMS = 10;
 const MORE_ITEMS = 20;
@@ -67,7 +67,7 @@ export function CommentaryFeed({ commentary, balls, liveFromSeq, onRetry }) {
                   <span className="font-display text-xs font-semibold tabular-nums text-muted">{ballLabel(ball)}</span>
                 </div>
                 <div className="min-w-0">
-                  <p className="break-words text-[0.9375rem] leading-snug text-ink">{line.text}</p>
+                  <p className="break-words text-[0.9375rem] leading-snug text-ink">{commentaryDisplayText(line, ball)}</p>
                   {line.source === 'ai' ? (
                     <p className="mt-1.5">
                       <AiBadge />

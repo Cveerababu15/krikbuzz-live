@@ -1,3 +1,5 @@
+import { ballLabel } from '../match-centre/cricket.js';
+
 // Commentary lines of the current cycle, keyed by ball seq.
 //
 // Sources: REST pages (GET /commentary, the cursor) and live WebSocket lines.
@@ -82,4 +84,15 @@ export function selectCommentaryFeed(balls, lines) {
 export function selectPendingBall(balls, { pendingSeq, lines }) {
   if (pendingSeq === null || lines[pendingSeq]) return null;
   return balls.find((ball) => ball.seq === pendingSeq) ?? null;
+}
+
+// The text to show next to a ball that is already labelled with its over
+// number. Template lines begin with that same label ("6.2 Nikhil Desai to
+// Siddharth Varma, 1 run. 55/1"), so it is dropped there to avoid showing
+// "6.2" twice. Only that exact prefix, only for template lines: AI lines are
+// shown exactly as written, and the stored text is never changed.
+export function commentaryDisplayText(line, ball) {
+  if (line.source !== 'template' || !ball) return line.text;
+  const prefix = `${ballLabel(ball)} `;
+  return line.text.startsWith(prefix) ? line.text.slice(prefix.length) : line.text;
 }

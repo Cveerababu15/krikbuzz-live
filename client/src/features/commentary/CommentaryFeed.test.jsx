@@ -90,3 +90,29 @@ describe('OverTimeline with commentary', () => {
     expect(screen.getAllByText(/B\. Bowler to A\. Batter/)).toHaveLength(2);
   });
 });
+
+// Regression: the over number appeared twice (chip label and template text).
+describe('over number shown once', () => {
+  it('shows a template line without its leading over number, next to the ball label', () => {
+    const commentary = ready({ lines: { 2: line(2, 'template', '0.2 B. Bowler to A. Batter, FOUR. 5/0') } });
+    render(<CommentaryFeed commentary={commentary} balls={balls} liveFromSeq={Infinity} onRetry={() => {}} />);
+    const [item] = within(screen.getByRole('list', { name: 'Commentary, newest first' })).getAllByRole('listitem');
+    expect(item.querySelector('p')).toHaveTextContent(/^B\. Bowler to A\. Batter, FOUR\. 5\/0$/);
+    // The over number is shown once, as the visible label under the chip.
+    expect(within(item).getByText('0.2', { selector: 'span' })).toBeInTheDocument();
+  });
+
+  it('shows an AI line exactly as written', () => {
+    const commentary = ready({ lines: { 2: line(2, 'ai', '0.2 Glorious drive, races away for four.') } });
+    render(<CommentaryFeed commentary={commentary} balls={balls} liveFromSeq={Infinity} onRetry={() => {}} />);
+    expect(screen.getByText('0.2 Glorious drive, races away for four.')).toBeInTheDocument();
+  });
+
+  it('does the same in the over\'s ball-by-ball list', async () => {
+    const lines = { 2: line(2, 'template', '0.2 B. Bowler to A. Batter, FOUR. 5/0'), 3: line(3, 'ai', '0.3 Timber! Clean bowled.') };
+    render(<OverTimeline balls={balls} summary={makeSummary({ balls })} liveFromSeq={Infinity} commentaryBySeq={lines} />);
+    await userEvent.click(screen.getByRole('button', { name: /Ball by ball/ }));
+    expect(screen.getByText('B. Bowler to A. Batter, FOUR. 5/0')).toBeInTheDocument();
+    expect(screen.getByText('0.3 Timber! Clean bowled.')).toBeInTheDocument();
+  });
+});
