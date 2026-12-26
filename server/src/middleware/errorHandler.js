@@ -8,7 +8,7 @@ export function notFoundHandler(req, res, next) {
 // stay even though it is unused.
 // eslint-disable-next-line no-unused-vars
 export function errorHandler(error, req, res, next) {
-  const { statusCode, message, details } = translateError(error);
+  const { statusCode, message, details, retryAfterSeconds } = translateError(error);
 
   if (statusCode >= 500) {
     console.error(error);
@@ -18,12 +18,21 @@ export function errorHandler(error, req, res, next) {
   if (details) {
     body.details = details;
   }
+  if (retryAfterSeconds) {
+    body.retryAfterSeconds = retryAfterSeconds;
+    res.set('Retry-After', String(retryAfterSeconds));
+  }
   res.status(statusCode).json(body);
 }
 
 function translateError(error) {
   if (error instanceof ApiError) {
-    return { statusCode: error.statusCode, message: error.message, details: error.details };
+    return {
+      statusCode: error.statusCode,
+      message: error.message,
+      details: error.details,
+      retryAfterSeconds: error.retryAfterSeconds,
+    };
   }
 
   // Express's router raises this, with status 400, when a path parameter is

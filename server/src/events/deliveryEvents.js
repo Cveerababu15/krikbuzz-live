@@ -1,17 +1,12 @@
-import { toBallResponse } from '../serializers/matchSerializers.js';
+import { toBallResponse, toMatchSummary } from '../serializers/matchSerializers.js';
+import { createEventChannel } from './eventChannel.js';
 
 // Hands every committed delivery to the registered listeners (WebSocket
-// broadcast, prediction settlement). Each listener runs in its own promise
-// chain, so a listener that throws or rejects is logged and never affects the
-// other listeners, the caller or the simulator.
+// broadcast, prediction settlement, commentary). Each listener runs in its own
+// promise chain, so a listener that throws or rejects is logged and never
+// affects the other listeners, the caller or the simulator.
 export function createDeliveryEvents({ logger = console } = {}) {
-  const listeners = new Map();
-  const inFlight = new Set();
-
-  function onDelivery(name, listener) {
-    listeners.set(name, listener);
-    return () => listeners.delete(name);
-  }
+  const channel = createEventChannel({ label: 'delivery events', logger });
 
   // result is what recordDelivery returned, after its transaction committed.
   function publishDelivery(result) {
@@ -21,6 +16,7 @@ export function createDeliveryEvents({ logger = console } = {}) {
         matchId: result.match.publicId,
         matchObjectId: result.match._id,
         ball: toBallResponse(result.ball, result.match.publicId),
+        match: toMatchSummary(result.match, result.ball.innings),
         overCompleted: result.overCompleted,
         inningsCompleted: result.inningsCompleted,
         matchCompleted: result.matchCompleted,
@@ -29,29 +25,10 @@ export function createDeliveryEvents({ logger = console } = {}) {
       logger.error('[delivery events] could not build the event:', error.message);
       return;
     }
-
-    for (const [name, listener] of listeners) {
-      const run = Promise.resolve()
-        .then(() => listener(event))
-        .catch((error) => logger.error(`[delivery events] listener "${name}" failed:`, error.message))
-        .finally(() => inFlight.delete(run));
-      inFlight.add(run);
-    }
+    channel.publish(event);
   }
 
-  // Waits for listeners that are still running (for example a settlement),
-  // but never longer than timeoutMs. Used during shutdown.
-  async function drain(timeoutMs) {
-    let timer;
-    const timeout = new Promise((resolve) => {
-      timer = setTimeout(resolve, timeoutMs);
-      timer.unref();
-    });
-    await Promise.race([Promise.allSettled([...inFlight]), timeout]);
-    clearTimeout(timer);
-  }
-
-  return { onDelivery, publishDelivery, drain };
+  return { onDelivery: channel.on, publishDelivery, drain: channel.drain };
 }
 
 // The instance used by the server.

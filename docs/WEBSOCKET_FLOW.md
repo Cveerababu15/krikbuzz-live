@@ -1,6 +1,6 @@
 # WebSocket Flow
 
-Live balls are pushed to fans over a native WebSocket (the `ws` package; no Socket.IO). The WebSocket server shares the HTTP server's port and only accepts upgrades on `/ws`. MongoDB stays the source of truth: the WebSocket only delivers balls that are already committed.
+Live balls, chat messages and commentary lines are pushed to fans over a native WebSocket (the `ws` package; no Socket.IO). The WebSocket server shares the HTTP server's port and only accepts upgrades on `/ws`. MongoDB stays the source of truth: the WebSocket only delivers balls that are already committed.
 
 ## Connecting
 
@@ -31,6 +31,17 @@ Every ball is sent as one JSON message with `type: "ball"`. The fields are exact
 ```
 
 `seq` increases by exactly 1 from one ball to the next for the whole life of the match (it never resets, even when the demo starts a new cycle). Clients send nothing; anything they send is ignored.
+
+Two more message types share the connection (Batch 2):
+
+```json
+{ "type": "chat", "id": "6780…", "matchId": "demo", "user": { "id": "6771…", "name": "Asha" }, "text": "What a shot!", "createdAt": "…" }
+{ "type": "commentary", "matchId": "demo", "seq": 812, "text": "Raman pulls Nair for four.", "source": "ai" }
+```
+
+- `chat` is an approved message, the same object as `POST /api/matches/:id/chat` returns. Fans send chat over REST (it needs a login, validation, a rate limit and a `422`); the WebSocket stays read-only and needs no login.
+- `commentary` is the line for ball `seq`. `source` is `"ai"` or `"template"`. Lines can arrive out of `seq` order, and occasionally before their ball, so clients store them by `seq` and show each one with its ball.
+- Neither type has a `seq` of its own in the replay sense. They are sent **at once**, even while the client is still catching up on balls, and never change which ball is sent next. They are **not replayed**: after (re)connecting, clients load `GET /api/matches/:id/chat` and page `GET /api/matches/:id/commentary?since=`.
 
 ## Errors and close codes
 
@@ -100,8 +111,15 @@ matchSimulator ── recordDelivery() commits ──▶ onDelivery(result)
                                                   │
                                     deliveryEvents.publishDelivery(result)
                                        ├──▶ "websocket": broadcast to the match's subscribers
-                                       └──▶ "predictions": settle predictions when an over ends
+                                       ├──▶ "predictions": settle predictions when an over ends
+                                       └──▶ "commentary": claim the ball, template or queued AI line
+                                                                    │
+POST /chat (approved) ─────────────────────────────▶ liveMessages.publish({ matchId, message })
+commentary line written ───────────────────────────▶            │
+                                                    "websocket-<n>": sendMessage to the match's subscribers
 ```
+
+`liveMessages` is a second event channel, built the same way as `deliveryEvents` (`events/eventChannel.js`). Each subscription's `sendMessage` checks only the slow-client limit; it doesn't touch the ball replay state.
 
 The simulator never touches WebSocket connections. `deliveryEvents` runs each listener in its own promise chain, so a failing listener (for example a prediction settlement) never stops the broadcast or the simulator.
 
@@ -111,10 +129,12 @@ The simulator never touches WebSocket connections. `deliveryEvents` runs each li
 |---|---|
 | `server/src/websocket/webSocketServer.js` | Upgrade handling on `/ws`, query validation, the subscribers of each match, broadcast, heartbeat, shutdown |
 | `server/src/websocket/matchSubscription.js` | One client: catch up from MongoDB, buffer, go live, duplicate and gap handling, slow-client limit |
+| `server/src/events/eventChannel.js` | The listener isolation shared by both channels |
 | `server/src/events/deliveryEvents.js` | Hands each committed delivery to the listeners |
+| `server/src/events/liveMessages.js` | Chat messages and commentary lines for WebSocket clients |
 | `server/src/services/matchService.js` | `getBallsAfter(match, since, limit)`: one page of history |
 | `server/src/validators/matchValidators.js` | `validateSubscriptionQuery` |
 
 ## Limitation: one server process
 
-Live balls are published inside the process that commits them, which is the process holding the match's simulator lease. With one Render instance that is every client. During an overlapping deploy, clients connected to the new instance get no live balls until it takes over the lease (up to about 15 s); the next ball they receive triggers a database catch-up, and reconnecting with `since` always works. Serving several instances at once would need a cross-process feed, such as a MongoDB change stream on `balls`.
+Live balls, chat and commentary are published inside the process that produces them (for balls and commentary, the process holding the match's simulator lease). With one Render instance that is every client. During an overlapping deploy, clients connected to the new instance get no live balls until it takes over the lease (up to about 15 s); the next ball they receive triggers a database catch-up, and reconnecting with `since` always works. Serving several instances at once would need a cross-process feed, such as a MongoDB change stream on `balls`.

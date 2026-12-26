@@ -237,3 +237,62 @@ Every update matches `status: "pending"` only, so settling twice or from two pla
 `Prediction.aggregate`: `$match { match, status: { $in: ["scored", "void"] } }` → `$group` by user (points, predictions, exact, adjacent) → `$lookup` users (name only) → `$sort { points: -1, exact: -1, name: 1 }` → `$limit`. It reads predictions only, never balls.
 
 The chat collection will be added with its module.
+
+### `chatmessages` (model `ChatMessage`, `server/src/models/ChatMessage.js`)
+
+Approved chat messages only; rejected messages are logged, never stored.
+
+| Field | Type | Rules |
+|---|---|---|
+| `match` | ObjectId → Match | required |
+| `user` | ObjectId → User | required; always the logged-in fan |
+| `userName` | String | copied from the account when sent |
+| `text` | String | 1 to 280 characters, control characters removed |
+| `createdAt` | Date | set by Mongoose |
+
+Index: `{ match: 1, createdAt: -1, _id: -1 }` for "the latest n messages of a match".
+
+### `ratelimits` (model `RateLimit`, `server/src/models/RateLimit.js`)
+
+One document per scope and user: `_id` is `"chat:<userId>"` (5 per 10 s) or `"ask:<userId>"` (3 per 30 s).
+
+| Field | Type | Meaning |
+|---|---|---|
+| `hits` | [Date] | Times of the allowed attempts still inside the window |
+| `lastAllowed` | Boolean | Whether the latest attempt was allowed |
+| `checkedAt` | Date | `$$NOW` of the latest attempt (used for `retryAfterSeconds`) |
+| `expiresAt` | Date | One window after the latest attempt. A **TTL index** (`expireAfterSeconds: 0`) deletes the document then. |
+
+Written only by one atomic `findOneAndUpdate` with an update pipeline and `upsert` (see `rateLimitService.js`). Because MongoDB updates one document one attempt at a time, simultaneous attempts can never let more than the limit through.
+
+### `commentaries` (model `Commentary`, `server/src/models/Commentary.js`)
+
+One commentary line per committed ball.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `match` | ObjectId → Match | required |
+| `seq` | Number | the ball's seq |
+| `cycle` | Number | the ball's cycle |
+| `status` | String | `pending` (claimed, being written) or `ready` |
+| `notable` | Boolean | wicket, four, six, end of innings or match |
+| `text` | String | the line (`null` while pending) |
+| `source` | String | `ai` or `template` |
+| `reconciled` | Boolean | written by recovery (retry, sweeper, startup) |
+| `claimedAt` | Date | when the row was inserted |
+
+Indexes:
+- **unique `{ match: 1, seq: 1 }`**: at most one line per ball, whoever tries (a retried event, another process, recovery). It also serves the commentary feed.
+- `{ match: 1, status: 1, claimedAt: 1 }`: stuck pending rows.
+
+A row becomes `ready` only through `updateOne({ match, seq, status: "pending" }, ...)`, so it is finished exactly once; only the caller whose update changed the row publishes the line.
+
+### How the commentary feed reads (`commentaryFeed.js`)
+
+1. The first ball of the current cycle (`find({ match, cycle }).sort({ seq: 1 })`).
+2. Up to `limit` balls after `since` (`{ match, seq }` index).
+3. The `ready` commentary rows in that seq range. Balls are read first, so a ball and its line written between the two reads can only make the page stop early, never skip.
+
+### Ask the Match reads (`askService.js`)
+
+`countDocuments({ match, cycle })`, then every ball of the current cycle, sorted by seq. Nothing is written except the rate-limit document.

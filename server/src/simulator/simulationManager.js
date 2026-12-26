@@ -70,6 +70,8 @@ export function createSimulationManager({ ownerId = createOwnerId(), ...simulato
     stopAllSimulations,
     shutdown,
     isSimulating: (publicId) => simulators.has(publicId),
+    // Matches whose lease this process holds right now (it is the one bowling).
+    leasedMatchIds: () => [...simulators].filter(([, simulator]) => simulator.hasLease()).map(([publicId]) => publicId),
   };
 }
 

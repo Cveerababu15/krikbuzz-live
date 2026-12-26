@@ -53,6 +53,21 @@ export function createMatchSubscription({
     return true;
   }
 
+  // Chat and commentary: sent at once, in either mode, because they have no
+  // seq of their own and never affect lastSentSeq or the ball replay.
+  function sendMessage(message) {
+    if (closed || socket.readyState !== OPEN) {
+      return false;
+    }
+    if (socket.bufferedAmount > maxSocketBufferBytes) {
+      close();
+      socket.terminate();
+      return false;
+    }
+    socket.send(JSON.stringify(message));
+    return true;
+  }
+
   // Resolves once the data already sent has been written to the network, so
   // replay never queues more than one page in memory.
   async function sendPage(balls) {
@@ -150,6 +165,7 @@ export function createMatchSubscription({
   return {
     start: runCatchUp,
     onLiveBall,
+    sendMessage,
     close,
     getLastSentSeq: () => lastSentSeq,
     getMode: () => mode,

@@ -13,8 +13,8 @@ A real-time cricket match centre with AI features: live ball-by-ball scores over
 | 5. Live ball simulator (`demo` loops, one ball every 2.5 s, fenced lease, admin `POST /api/matches/:id/simulate`) | Done and tested (also run against Atlas) |
 | 6. WebSocket `/ws` with `since` replay and live balls | Done and tested (in-memory database; not yet run against Atlas) |
 | 7. Predictions and leaderboard (strict over locking, settlement, startup reconciliation) | Done and tested (in-memory database; not yet run against Atlas) |
-| 8. Fan chat with rate limit and AI moderation | Not started |
-| 9. AI commentary and Ask the Match (Gemini) | Not started |
+| 8. Fan chat with rate limit and AI moderation | Done and tested (in-memory database, fake AI; Gemini not yet called with a real key) |
+| 9. AI commentary and Ask the Match (Gemini) | Done and tested (in-memory database, fake AI; Gemini not yet called with a real key) |
 | 10. React frontend | Not started |
 | 11. Deployment (Render + Vercel) | Not started |
 
@@ -30,21 +30,24 @@ A real-time cricket match centre with AI features: live ball-by-ball scores over
 krikbuzz-live/
 ├── server/            Express API + WebSocket server
 │   ├── src/
+│   │   ├── ai/          geminiClient.js (Gemini REST client, no SDK)
 │   │   ├── config/      env.js (settings), database.js (Mongo connection)
-│   │   ├── controllers/ authController.js, matchController.js, predictionController.js
-│   │   ├── events/      deliveryEvents.js (hands committed deliveries to listeners)
+│   │   ├── controllers/ authController.js, matchController.js, predictionController.js, chatController.js, aiController.js
+│   │   ├── events/      eventChannel.js, deliveryEvents.js (committed deliveries), liveMessages.js (chat, commentary)
 │   │   ├── middleware/  errorHandler.js, authMiddleware.js
-│   │   ├── models/      User.js, Match.js, Ball.js, SimulatorLease.js, Prediction.js
+│   │   ├── models/      User.js, Match.js, Ball.js, SimulatorLease.js, Prediction.js, OverGate.js,
+│   │   │                ChatMessage.js, RateLimit.js, Commentary.js
 │   │   ├── routes/      healthRoutes.js, authRoutes.js, matchRoutes.js
-│   │   ├── serializers/ matchSerializers.js, predictionSerializers.js (allowlists for API responses)
+│   │   ├── serializers/ matchSerializers.js, predictionSerializers.js, chatSerializers.js (allowlists)
 │   │   ├── services/    authService.js, scoringEngine.js, matchService.js, simulatorLeaseService.js,
-│   │   │                predictionScoring.js, predictionService.js
+│   │   │                predictionScoring.js, predictionService.js, overGateService.js, rateLimitService.js,
+│   │   │                moderationService.js, chatService.js, commentary*.js, matchFacts.js, askService.js
 │   │   ├── simulator/   deliveryGenerator.js, strikeState.js, players.js, matchSimulator.js, simulationManager.js
 │   │   ├── utils/       ApiError.js
-│   │   ├── validators/  authValidators.js, deliveryValidators.js, matchValidators.js, predictionValidators.js
+│   │   ├── validators/  auth, delivery, match, prediction, chat, commentary and ask validators
 │   │   ├── websocket/   webSocketServer.js, matchSubscription.js (/ws replay and live balls)
 │   │   ├── app.js       builds the Express app
-│   │   ├── startupTasks.js  after listen: reconcile pending predictions, then start the simulator
+│   │   ├── startupTasks.js  after listen: reconcile predictions and commentary, then start the simulator
 │   │   └── server.js    entry point: config → database → demo match → WebSocket + listeners → listen → startup tasks
 │   ├── scripts/         createAdmin.js (the only way to create an admin)
 │   ├── tests/           node:test test files (helpers/ holds the replica-set setup)
