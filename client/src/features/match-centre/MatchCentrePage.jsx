@@ -204,9 +204,7 @@ export function ScorecardTab() {
   return (
     <section aria-labelledby="scorecard-heading" className="grid gap-4">
       <SectionHeading id="scorecard-heading">Scorecard</SectionHeading>
-      <div className="lg:hidden">
-        <InningsSummary summary={summary} />
-      </div>
+      <InningsSummary summary={summary} />
       <ScorecardView scorecard={scorecard} currentInnings={summary.currentInnings} onReload={reload} />
     </section>
   );
@@ -218,7 +216,7 @@ export function InfoTab() {
     <section aria-labelledby="info-heading" className="grid gap-4">
       <SectionHeading id="info-heading">Match information</SectionHeading>
       <MatchInfo summary={summary} />
-      <div className="lg:hidden">
+      <div>
         <SectionHeading as="h3" className="mb-3">
           Innings
         </SectionHeading>
