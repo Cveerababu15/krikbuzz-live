@@ -34,7 +34,7 @@ The MongoDB version is pinned to **7.0.14** in `server/package.json` (`config.mo
 
 ## Current coverage
 
-**Latest run (2026-12-26, after B1 ball-history pagination): 397 tests, 391 passed, 0 failed, 6 skipped (the opt-in live Gemini tests), Node 22.15.0.**
+**Latest run (2026-12-26, after `GET /predictions/me`): 410 tests, 404 passed, 0 failed, 6 skipped (the opt-in live Gemini tests), Node 22.15.0.** Before it (after B1): 397 tests, 391 passed, 6 skipped.
 
 **Earlier results, before B1:**
 - **Batch 2 final run** (default model `gemini-3.5-flash-lite`): 380 tests, 374 passed, 0 failed, 6 skipped.
@@ -150,6 +150,10 @@ Simulator tests use a 20 ms interval (100 ms for the timing test), short lease t
 - Workload B accepts few predictions by design: most arrive after the over has started and correctly get 409. Its worst run (879 ms) had six predictions in flight as the over started.
 - A standalone harness (one warm process, not used for the comparison) gave lower numbers for the previous design (A 144 / 320 / 651 ms, B 107 / 231 / 799 ms).
 - These are local measurements, not Atlas figures.
+
+### `tests/myPredictions.test.js` (13 HTTP integration tests)
+
+`GET /api/matches/:id/predictions/me`: 401 without or with a bad token, 403 for an admin, 404 unknown match; empty list; **only the logged-in fan's predictions** (two fans, and a user ID in the query is ignored); current cycle by default, explicit `cycle`, a future cycle gives an empty list; 400 for 9 invalid `cycle` values, before the match lookup; ordered by innings then over; **pending, scored (through real settlement: 6 runs → `6-10`, 10 points) and void** with their stored fields; exactly the prediction allowlist, with no user ID, email or password data; case-insensitive match ID; **query plan uses the unique prediction index with no SORT stage, examining only the fan's documents**. Mutation check: dropping the user filter fails the 2 ownership tests
 
 ### Batch 2 tests: Modules 8 and 9 (113 tests, 6 of them opt-in)
 
