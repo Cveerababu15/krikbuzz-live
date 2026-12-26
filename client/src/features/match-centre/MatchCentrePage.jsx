@@ -1,5 +1,5 @@
-import { useCallback, useMemo } from 'react';
-import { Link, Navigate, NavLink, Outlet, useOutletContext, useParams } from 'react-router';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { Link, Navigate, NavLink, Outlet, useLocation, useOutletContext, useParams } from 'react-router';
 import { useMatchCentre } from './useMatchCentre.js';
 import { deriveScorecard } from './scorecard.js';
 import { currentOverBalls, deriveScoreView } from './cricket.js';
@@ -99,6 +99,19 @@ export function MatchCentrePage() {
   });
   const chatFeature = useChat({ matchId, enabled: state.status === 'ready', subscribe, connectionStatus: connection.status });
   const isLargeScreen = useMediaQuery(LARGE_SCREEN_QUERY);
+  const tabsRef = useRef(null);
+  const { pathname } = useLocation();
+  // Seven tabs overflow narrow screens: keep the active one in view (on a deep
+  // link to Ask, say) by scrolling the strip only, never the page.
+  useEffect(() => {
+    const strip = tabsRef.current;
+    const active = strip?.querySelector('[aria-current="page"]');
+    if (!active) return;
+    const start = active.offsetLeft - strip.offsetLeft;
+    const end = start + active.offsetWidth;
+    if (start < strip.scrollLeft) strip.scrollLeft = start;
+    else if (end > strip.scrollLeft + strip.clientWidth) strip.scrollLeft = end - strip.clientWidth;
+  }, [pathname, isLargeScreen, state.status]);
   const { isFan } = useAuth();
   const completionKey = useMemo(() => overCompletionKey(summary, balls), [summary, balls]);
   const hasOverduePending = useCallback((prediction) => isOverdue(prediction, summary, balls), [summary, balls]);
@@ -165,7 +178,7 @@ export function MatchCentrePage() {
 
           <div className="sticky top-[3.6875rem] z-30 -mx-4 mt-5 border-b border-line bg-canvas px-4 sm:-mx-6 sm:px-6 lg:mx-0 lg:px-0">
             <div className="flex items-center justify-between gap-3">
-              <nav aria-label="Match sections" className="scroll-x-hidden -mb-px flex min-w-0 overflow-x-auto">
+              <nav ref={tabsRef} aria-label="Match sections" className="scroll-x-hidden -mb-px flex min-w-0 overflow-x-auto">
                 {TABS.filter((tab) => !(tab.smallScreensOnly && isLargeScreen)).map((tab) => (
                   <NavLink
                     key={tab.label}

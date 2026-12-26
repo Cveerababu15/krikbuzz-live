@@ -198,4 +198,3 @@ describe('admin access on the real routes', () => {
     expect(screen.getByRole('heading', { name: 'Log in' })).toBeInTheDocument();
   });
 });
-
