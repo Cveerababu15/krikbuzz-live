@@ -61,7 +61,7 @@ Any code can `throw new ApiError(status, message)`. Express 5 automatically forw
 | ES modules (`"type": "module"`) | Same `import` syntax as the React frontend |
 | Allowlist serializers for API responses | Only listed fields are sent, so `_id`, `__v`, the Ball's internal `match` reference and any future model field cannot leak |
 | Match endpoints are public | Fans can follow a match (REST, WebSocket, leaderboard) without logging in. Writes require a token: predictions need a fan token. |
-| Ball history has no limit | The contract asks for every ball after `since`. Trade-off: the response grows with the demo's history (see Module 4 below). |
+| Ball history is paged by `seq` (at most 500 per request) | One request can never load the whole history into memory; clients follow `nextSince` while `hasMore` is true (see Module 4 below). Originally unbounded; changed before deployment (B1). |
 | Demo match created at startup | `GET /api/matches/demo/balls` works on a fresh database, before the simulator exists |
 | Simulator saves balls only through `recordDelivery` | One code path for every delivery: the same validation, transaction and scoring as Module 3 |
 | `setTimeout` chain, not `setInterval` | The next tick is scheduled only after the current one has finished, so two saves can never overlap |
@@ -102,13 +102,14 @@ Alternatives considered: separate atomic updates without a transaction (a crash 
 
 ```
 GET /api/matches             → matchController.getMatches    → matchService.listMatches   → Match.find
-GET /api/matches/:id/balls   → matchController.getMatchBalls → matchService.getBallsSince → Ball.find
-                                (validateBallHistoryQuery)       (findMatchByPublicId)
+GET /api/matches/:id/balls   → matchController.getMatchBalls → matchService.getBallPage → getBallsAfter → Ball.find
+                                (validateBallPageQuery)          (findMatchByPublicId)     (limit + 1)
                                                                    → matchSerializers
 ```
 
-- **Replay query:** `Ball.find({ match, seq: { $gt: since } }).sort({ seq: 1 })` is served by the unique `{ match: 1, seq: 1 }` index, for both the filter and the order. Filtering on the internal `match` ObjectId means another match's balls can never be returned.
-- **Unbounded history:** the simulator saves one demo ball every 2.5 s (about 34,500 a day), and `since=0` returns all of them. All ball history is kept, because the replay contract promises every stored ball after `since`; storage is monitored instead of pruning balls (see DATABASE.md).
+- **Replay query:** `Ball.find({ match, seq: { $gt: since } }).sort({ seq: 1 }).limit(limit + 1)` (`getBallsAfter`, shared with the WebSocket replay) is served by the unique `{ match: 1, seq: 1 }` index, for both the filter and the order. The plan is `LIMIT > FETCH > IXSCAN` with no SORT stage, so MongoDB reads at most `limit + 1` documents. Filtering on the internal `match` ObjectId means another match's balls can never be returned.
+- **Cursor pagination (B1):** each request returns at most 500 balls with `nextSince` (the last seq returned) and `hasMore`. The extra (`limit + 1`-th) ball is read only to set `hasMore`. Seqs of one match commit in order without gaps (concurrent deliveries conflict on the `$inc` of `lastSeq`), so a `seq` cursor never skips or repeats a ball even while deliveries are being committed. Before B1, `since=0` returned the whole history in one response, which grows by about 34,500 balls a day and could exhaust the server's memory.
+- **History is kept:** all balls are kept (no pruning), so replay works from any `since`; storage is monitored instead (see DATABASE.md).
 - **Match list cap:** `listMatches` reads the newest 100 matches, then orders them by status in JavaScript (MongoDB cannot sort by a custom status order without an aggregation). This cap applies to the list only, never to ball history.
 
 ## Live ball simulator (Module 5)

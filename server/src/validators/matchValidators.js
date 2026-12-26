@@ -2,22 +2,48 @@ import { ApiError } from '../utils/ApiError.js';
 import { PUBLIC_ID_PATTERN } from '../models/Match.js';
 
 const DIGITS_ONLY = /^\d+$/;
+const SINCE_ERROR = 'since must be a whole number of 0 or more';
+const DEFAULT_BALL_PAGE_LIMIT = 500;
+const MAX_BALL_PAGE_LIMIT = 500;
+const LIMIT_ERROR = `limit must be a whole number from 1 to ${MAX_BALL_PAGE_LIMIT}`;
 
-// since is optional and defaults to 0, which returns the whole ball history.
-// Only a single string of digits is accepted, so arrays (?since=1&since=2),
-// signs, decimals and exponents are rejected before they reach a query.
+// A single string of digits only, so arrays (?x=1&x=2), signs, decimals,
+// exponents and empty values are rejected before they reach a query. Returns
+// null when the value is invalid.
+function parseWholeNumber(rawValue) {
+  const value = typeof rawValue === 'string' && DIGITS_ONLY.test(rawValue) ? Number(rawValue) : NaN;
+  return Number.isSafeInteger(value) ? value : null;
+}
+
+function parseSince(rawSince) {
+  return rawSince === undefined ? 0 : parseWholeNumber(rawSince);
+}
+
+// since is optional and defaults to 0 (the start of the history).
 export function validateBallHistoryQuery(query) {
-  const rawSince = query.since;
-  if (rawSince === undefined) {
-    return { since: 0 };
+  const since = parseSince(query.since);
+  if (since === null) {
+    throw new ApiError(400, 'Validation failed', [SINCE_ERROR]);
   }
-
-  const since = typeof rawSince === 'string' && DIGITS_ONLY.test(rawSince) ? Number(rawSince) : NaN;
-  if (!Number.isSafeInteger(since)) {
-    throw new ApiError(400, 'Validation failed', ['since must be a whole number of 0 or more']);
-  }
-
   return { since };
+}
+
+// GET /api/matches/:id/balls?since=&limit=. Both problems are reported at
+// once, before the match is looked up.
+export function validateBallPageQuery(query) {
+  const errors = [];
+  const since = parseSince(query.since);
+  if (since === null) {
+    errors.push(SINCE_ERROR);
+  }
+  const limit = query.limit === undefined ? DEFAULT_BALL_PAGE_LIMIT : parseWholeNumber(query.limit);
+  if (limit === null || limit < 1 || limit > MAX_BALL_PAGE_LIMIT) {
+    errors.push(LIMIT_ERROR);
+  }
+  if (errors.length > 0) {
+    throw new ApiError(400, 'Validation failed', errors);
+  }
+  return { since, limit };
 }
 
 // Query of a WebSocket connection: /ws?matchId=<id>&since=<seq>. searchParams
