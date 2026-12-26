@@ -15,8 +15,9 @@ A real-time cricket match centre with AI features: live ball-by-ball scores over
 | 7. Predictions and leaderboard (strict over locking, settlement, startup reconciliation) | Done and tested (in-memory database; not yet run against Atlas) |
 | 8. Fan chat with rate limit and AI moderation | Done and tested (in-memory database, fake AI; Gemini not yet called with a real key) |
 | 9. AI commentary and Ask the Match (Gemini) | Done and tested (in-memory database, fake AI; Gemini not yet called with a real key) |
-| 10. React frontend | Not started |
-| 11. Deployment (Render + Vercel) | Not started |
+| 10. React frontend, Batch 1 (foundation, themes, auth, dashboard, live match centre, WebSocket live updates) | Done and tested (178 unit/component tests; live updates and recovery checked in a browser against a local backend) |
+| 10. React frontend, Batches 2 and 3 (predictions, chat, AI; polish) | Not started |
+| 11. Deployment | Backend on Render; frontend (Vercel) not deployed yet |
 
 ## Tech stack
 
@@ -52,7 +53,18 @@ krikbuzz-live/
 │   ├── scripts/         createAdmin.js (the only way to create an admin)
 │   ├── tests/           node:test test files (helpers/ holds the replica-set setup)
 │   └── .env.example
-├── client/            React app (not created yet)
+├── client/            React + Vite frontend (see docs/FRONTEND_GUIDE.md)
+│   ├── public/          theme-init.js (theme before first paint), favicon.svg
+│   ├── src/
+│   │   ├── api/         Axios client, ApiError, auth and match endpoints
+│   │   ├── app/         router, 404 and error pages
+│   │   ├── components/  shared UI (Button, TextField, StatusBadge, states, icons)
+│   │   ├── features/    auth, theme, matches (dashboard), match-centre, account, admin
+│   │   ├── live/        matchSocket.js (native WebSocket client)
+│   │   ├── layouts/     AppShell (header, navigation, footer)
+│   │   └── styles/      index.css (design tokens, both themes, motion)
+│   ├── vercel.json      SPA rewrites and security headers
+│   └── .env.example
 └── docs/              Architecture, API, database, WebSocket, AI, testing guides
 ```
 
@@ -76,10 +88,28 @@ Check that it is running: `http://localhost:5000/health` should return `{"status
 
 The demo simulator does **not** start locally unless `SIMULATOR_ENABLED=true` is set in `server/.env`. Production (Render) must set `SIMULATOR_ENABLED=true`. Uninterrupted simulation needs an always-on service: a sleeping free-tier instance records no balls while asleep, and resumes safely when it wakes.
 
+## Running the frontend locally
+
+Requires Node.js 22.12 or later.
+
+```powershell
+cd client
+npm install
+copy .env.example .env.local
+npm run dev
+```
+
+The app runs on `http://localhost:5173`, the origin the backend allows by default. `.env.local` chooses the backend: the local server (`http://localhost:5000/api`, `ws://localhost:5000/ws`) or the deployed one on Render. A production build needs `VITE_API_BASE_URL` and `VITE_WS_BASE_URL`; without them it shows a configuration error instead of silently calling localhost.
+
 ## Tests
 
 ```powershell
 cd server
+npm test
+```
+
+```powershell
+cd client
 npm test
 ```
 

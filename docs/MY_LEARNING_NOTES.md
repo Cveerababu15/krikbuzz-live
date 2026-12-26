@@ -513,3 +513,57 @@ The question is a separate, tagged part, marked as untrusted. Even if the model 
 | What if the data is incomplete? | Refuse (`incomplete_history`), before any AI call |
 | Why AI only for notable balls? | Quota: about 4–5 calls a minute instead of 24, and ordinary balls read fine as templates |
 | How do tests avoid calling Gemini? | A fake AI is injected through `createApp({ ai })` and the commentary service; real calls are opt-in |
+
+## Module 10: React frontend, Batch 1
+
+### The big picture
+The frontend is a single-page app: Vite builds it into static files, and the browser does everything else. It knows the backend only through the documented REST API and the `/ws` WebSocket. Opening a match does three things:
+1. **REST snapshot:** the match summary (`GET /api/matches`, because there is no single-match endpoint) and the balls of the current cycle.
+2. **WebSocket from where the snapshot ended:** `/ws?matchId=demo&since=<newest seq loaded>`. The server replays anything newer, then streams live balls.
+3. **Keep it honest:** balls go through a reducer that only accepts `seq = lastSeq + 1`; the summary is fetched again whenever an innings or cycle changes, and after every reconnect.
+
+### Why not page the balls from seq 0?
+The demo has been running for days: tens of thousands of balls. The match centre only needs the **current cycle** (one 20-over playthrough, at most about 320 deliveries), so it starts 600 seqs before the latest ball. If the oldest ball it read is still from the current cycle and isn't the very first ball, it steps back another 600. A long-running demo still loads in one or two requests.
+
+### Sequence numbers do the hard work
+- `seq <= lastSeq`: already have it, ignore (duplicates happen when a replay overlaps what we had).
+- `seq === lastSeq + 1`: apply it.
+- `seq > lastSeq + 1`: a gap. Don't apply it; reconnect with `since=lastSeq` and let the server fill the gap from MongoDB.
+
+Because the server only ever sends balls in order, the gap branch is a safety net. The useful part is that **reconnecting is always the same action**: "give me everything after the last seq I have".
+
+### Reconnecting politely
+| What happened | What the client does |
+|---|---|
+| Network blip | try again after 1 s, 2 s, 4 s, 8 s, then every 15 s, with ±20% jitter so thousands of fans don't retry at the same instant |
+| Server restart (close 1001) | try again after half a second |
+| Browser says offline | stop trying; wait for the `online` event |
+| Tab comes back to the front | reconnect now (mobile browsers freeze background sockets) |
+| Match not found (4404) | give up and say so |
+| Server rejects `since` (4400) | our seq is ahead of the server (database reset): reload over REST, try once more |
+
+The pill on the scorebug says which of these is happening ("Reconnecting in 4s · Retry now").
+
+### The background-tab bug (found in a browser test)
+Messages are batched so a replay of 500 balls renders once instead of 500 times. The first version flushed the batch on the next animation frame. In a background tab **frames don't run**, so balls sat in the queue, the store's `lastSeq` stayed behind, and a reconnect asked for balls it had already received. Now the batch flushes on the next frame **or after 150 ms**, whichever comes first. A test stubs frames that never fire, and removing the timer makes it fail.
+
+### The scorecard is derived, then checked
+The backend has no scorecard endpoint, so batting and bowling figures are built from the balls with the server's own rules: a wide isn't a ball faced; byes and leg byes aren't the bowler's fault; a run-out isn't the bowler's wicket. Then every innings is compared with the official totals (runs, wickets, legal balls, all four extras), and the log must be an unbroken run of seqs from the first ball. If anything disagrees the figures are **hidden** with an explanation; showing wrong numbers is worse than showing none. The striker isn't shown, because the data doesn't say who is on strike.
+
+### Themes without a flash
+A tiny script in `<head>` (`public/theme-init.js`) reads the saved theme (or the OS preference) and sets `data-theme` before anything is drawn. All colours are CSS variables defined once per theme; Tailwind utilities like `bg-surface` point at them. Dark mode has its own navy palette rather than inverted colours, and a test checks every text colour against WCAG AA in both themes.
+
+### Sessions
+The backend gives a 7-day JWT and has no `/me` or refresh endpoint, so the token and user are kept in `localStorage`. The client reads the token's `exp` only to know when it expires; the server stays the judge. Any 401 on a request that carried a token logs the user out with a notice. A 401 from the login form just means "wrong password".
+
+### Likely walkthrough questions
+| Question | Short answer |
+|---|---|
+| How does the page avoid missing balls after a disconnect? | It reconnects with `since=<last seq it has>`; the server replays exactly the missed balls from MongoDB. Tested by cutting the socket for 10 s while the simulator ran: the client ended with all 100 deliveries. |
+| What stops a ball being shown twice? | The reducer ignores any seq it has already passed. |
+| Why a reducer and not a state library? | One match's state changes in a few well-defined ways (snapshot, balls, summary refresh); a reducer keeps those rules in one tested function. |
+| Why is the scorecard sometimes hidden? | When the ball log doesn't add up to the server's totals; the team total is still shown. |
+| Why not show the striker? | The API doesn't record who is on strike. |
+| Where is the token stored, and is that safe? | `localStorage`, because the backend uses bearer tokens. React escaping, no raw HTML, and a strict CSP reduce the XSS risk. |
+| What happens on a phone at 320 px? | Everything fits (checked automatically at 7 widths × 2 themes); the tab bar sticks under the header with a mini score. |
+| How do you respect reduced motion? | A media query turns animations and transitions off; changes are still visible through colour and text. |
