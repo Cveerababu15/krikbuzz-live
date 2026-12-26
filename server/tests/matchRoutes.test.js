@@ -162,13 +162,13 @@ test('GET /api/matches lists live, then scheduled, then completed matches, newes
   );
 });
 
-test('GET /api/matches/demo/balls returns { balls: [] } for the demo match before any delivery', async () => {
+test('GET /api/matches/demo/balls returns an empty page for the demo match before any delivery', async () => {
   await ensureDemoMatch();
 
   const { status, body } = await getJson('/api/matches/demo/balls');
 
   assert.equal(status, 200);
-  assert.deepEqual(body, { balls: [] });
+  assert.deepEqual(body, { balls: [], nextSince: 0, hasMore: false });
 });
 
 test('the match ID in the path is case-insensitive', async () => {
@@ -183,7 +183,7 @@ test('the match ID in the path is case-insensitive', async () => {
   assert.ok(body.balls.every((ball) => ball.matchId === 'demo'));
 });
 
-test('without since, every stored ball is returned', async () => {
+test('without since or limit, the first page holds every stored ball when there are fewer than 500', async () => {
   const publicId = await createLiveMatch();
   await bowlSequence(publicId, repeat(SINGLE, 12));
 
@@ -191,6 +191,8 @@ test('without since, every stored ball is returned', async () => {
 
   assert.equal(status, 200);
   assert.deepEqual(seqsOf(body.balls), range(1, 12));
+  assert.equal(body.nextSince, 12);
+  assert.equal(body.hasMore, false);
 });
 
 test('since=0 returns the same balls as omitting since', async () => {
@@ -239,9 +241,9 @@ test('since at or beyond the last seq returns an empty list', async () => {
   const beyondLastSeq = await getJson(`/api/matches/${publicId}/balls?since=500`);
 
   assert.equal(atLastSeq.status, 200);
-  assert.deepEqual(atLastSeq.body, { balls: [] });
+  assert.deepEqual(atLastSeq.body, { balls: [], nextSince: 4, hasMore: false });
   assert.equal(beyondLastSeq.status, 200);
-  assert.deepEqual(beyondLastSeq.body, { balls: [] });
+  assert.deepEqual(beyondLastSeq.body, { balls: [], nextSince: 500, hasMore: false });
 });
 
 test('each ball has the public matchId and no internal MongoDB fields', async () => {
@@ -324,7 +326,7 @@ test('the largest safe integer is a valid since value', async () => {
   const { status, body } = await getJson(`/api/matches/${publicId}/balls?since=9007199254740991`);
 
   assert.equal(status, 200);
-  assert.deepEqual(body, { balls: [] });
+  assert.deepEqual(body, { balls: [], nextSince: 9007199254740991, hasMore: false });
 });
 
 test('a query operator such as since[$gt] is not treated as since', async () => {

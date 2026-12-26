@@ -22,7 +22,7 @@ const DEFAULT_DEMO_MATCH = {
   oversPerInnings: 20,
 };
 
-// Caps the match list only; ball history is never capped.
+// Caps the match list. Ball history is read in pages (getBallPage).
 const MATCH_LIST_LIMIT = 100;
 const STATUS_ORDER = { live: 0, scheduled: 1, completed: 2 };
 
@@ -88,23 +88,30 @@ export async function findBallsOfCurrentInnings(publicId) {
     .lean();
 }
 
-// Every ball after `since`, oldest first, using the { match: 1, seq: 1 } index.
-export async function getBallsSince(publicId, since) {
-  const match = await findMatchByPublicId(publicId);
-  const balls = await Ball.find({ match: match._id, seq: { $gt: since } })
-    .sort({ seq: 1 })
-    .lean();
-  return balls.map((ball) => toBallResponse(ball, match.publicId));
-}
-
-// One page of balls after `since`, oldest first, for WebSocket replay. Paging
-// keeps memory bounded when a client asks for a long history.
+// One page of balls after `since`, oldest first, for GET /balls and the
+// WebSocket replay. The { match: 1, seq: 1 } index returns them already in
+// order, so MongoDB reads only `limit` documents and never the whole history.
 export async function getBallsAfter(match, since, limit) {
   const balls = await Ball.find({ match: match._id, seq: { $gt: since } })
     .sort({ seq: 1 })
     .limit(limit)
     .lean();
   return balls.map((ball) => toBallResponse(ball, match.publicId));
+}
+
+// GET /api/matches/:id/balls. One ball more than `limit` is read only to tell
+// whether another page exists. seq is the cursor: a page always starts after
+// the last seq the client has, so balls committed meanwhile are neither
+// skipped nor repeated (seqs of one match commit in order, without gaps).
+export async function getBallPage(publicId, since, limit) {
+  const match = await findMatchByPublicId(publicId);
+  const fetched = await getBallsAfter(match, since, limit + 1);
+  const balls = fetched.slice(0, limit);
+  return {
+    balls,
+    nextSince: balls.length > 0 ? balls.at(-1).seq : since,
+    hasMore: fetched.length > limit,
+  };
 }
 
 // Safe to call any number of times, including concurrently: the unique

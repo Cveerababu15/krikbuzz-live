@@ -110,7 +110,7 @@ One document per delivery. Balls are never updated or deleted by the scoring cod
 | `scoreAfter` | `{ runs, wickets, legalBalls }` | the innings score after this ball |
 | `createdAt` | Date | automatic (no `updatedAt`) |
 
-**Indexes:** `_id`, `match_1_seq_1` (**unique**), and `match_1_cycle_1_innings_1_over_1`. The unique index stops two balls from ever sharing a seq in the same match, and it also serves the replay query `find({ match, seq: { $gt: since } }).sort({ seq: 1 })` (REST and WebSocket). The second index finds the balls of one over when predictions are scored, without scanning the match's whole history.
+**Indexes:** `_id`, `match_1_seq_1` (**unique**), and `match_1_cycle_1_innings_1_over_1`. The unique index stops two balls from ever sharing a seq in the same match, and it also serves the replay query `find({ match, seq: { $gt: since } }).sort({ seq: 1 }).limit(n)` (REST pages read `limit + 1`, at most 501; the WebSocket replay reads in pages too). The second index finds the balls of one over when predictions are scored, without scanning the match's whole history.
 
 ```json
 {
@@ -145,7 +145,7 @@ The demo is one permanent Match with `publicId: "demo"`. When a playthrough ends
 | Endpoint | Query | Index |
 |---|---|---|
 | `GET /api/matches` | `Match.find().sort({ createdAt: -1 }).limit(100)`, then ordered by status in code | none needed for a small collection |
-| `GET /api/matches/:id/balls` | `Match.findOne({ publicId })`, then `Ball.find({ match, seq: { $gt: since } }).sort({ seq: 1 })` | `publicId_1`, then `match_1_seq_1` (filter and sort) |
+| `GET /api/matches/:id/balls` | `Match.findOne({ publicId })`, then `Ball.find({ match, seq: { $gt: since } }).sort({ seq: 1 }).limit(limit + 1)` (at most 501 documents) | `publicId_1`, then `match_1_seq_1` (filter, sort and limit; no in-memory sort) |
 
 Both use `.lean()` (plain objects, no Mongoose documents) because they only read.
 
@@ -164,7 +164,7 @@ Documents are never deleted: releasing sets `expiresAt` to now and keeps the tok
 
 ### Ball volume
 
-While the simulator runs, the demo adds about one ball every 2.5 s: roughly **34,500 balls a day**. All ball history is kept (no pruning), because `GET /api/matches/:id/balls` promises complete replay from any `since`. Atlas storage is monitored separately.
+While the simulator runs, the demo adds about one ball every 2.5 s: roughly **34,500 balls a day**. All ball history is kept (no pruning), because `GET /api/matches/:id/balls` promises replay from any `since` (page by page, at most 500 balls per request). Atlas storage is monitored separately. Measured in-memory averages: about 316 bytes per ball and 241 bytes per commentary line, before indexes.
 
 ### Database name
 

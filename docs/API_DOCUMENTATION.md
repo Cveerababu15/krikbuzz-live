@@ -152,12 +152,15 @@ Lists matches: `live` first, then `scheduled`, then `completed`, newest first wi
 
 With no matches the response is `{ "matches": [] }`. The permanent `demo` match is created when the server starts, so it is always listed.
 
-### `GET /api/matches/:id/balls?since=<seq>`
+### `GET /api/matches/:id/balls?since=<seq>&limit=<n>`
 
-Returns **every** stored ball of the match whose `seq` is greater than `since`, in ascending `seq` order. There is no limit and no paging.
+Returns the stored balls of the match whose `seq` is greater than `since`, **one page at a time**, in ascending `seq` order.
 
-- **Auth:** none
-- **`since`:** optional, a whole number of 0 or more. Omitted means `0`, which returns the whole ball history. A value at or beyond the latest seq returns `{ "balls": [] }`.
+> **Contract change (B1):** pre-B1 behaviour (no longer current): one request returned every ball after `since`, with no limit, as `{ "balls": [...] }`. Now each request returns at most `limit` balls (default and maximum 500). To get the full history, keep requesting with `since=<nextSince>` while `hasMore` is `true`. Ball fields are unchanged.
+
+- **Auth:** none (public)
+- **`since`:** optional, default `0`. A single string of digits, at most `9007199254740991` (`Number.MAX_SAFE_INTEGER`). A value at or beyond the latest seq returns an empty page.
+- **`limit`:** optional, default `500`, maximum `500`. A single string of digits from `1` to `500`.
 - **200 OK**
 
 ```json
@@ -181,19 +184,40 @@ Returns **every** stored ball of the match whose `seq` is greater than `since`, 
       "scoreAfter": { "runs": 45, "wickets": 2, "legalBalls": 38 },
       "createdAt": "2026-12-25T10:02:09.000Z"
     }
-  ]
+  ],
+  "nextSince": 812,
+  "hasMore": false
 }
 ```
+
+| Field | Meaning |
+|---|---|
+| `balls` | At most `limit` balls with `seq > since`, oldest first |
+| `nextSince` | The `seq` of the last ball returned. If `balls` is empty, it is the `since` you sent, so you can keep polling with it. |
+| `hasMore` | `true` if at least one more ball existed after this page **when it was read**. `false` means you were caught up at that moment; new balls may still arrive later. |
+
+**Reading the whole history:**
+```
+since = 0
+repeat:
+  page = GET /api/matches/demo/balls?since=<since>     (limit omitted → 500)
+  add page.balls
+  since = page.nextSince
+until page.hasMore is false
+then open /ws?matchId=demo&since=<since> for live balls (or keep polling with since)
+```
+Paging is keyed on `seq`, not on an offset, so balls recorded while a client is paging are neither skipped nor repeated.
 
 - `extraType` is one of `none`, `wide`, `noBall`, `bye` or `legBye`.
 - `wicket` is `null` or `{ "kind": "bowled" | "caught" | "lbw" | "runOut" | "stumped", "playerOut": "name or null" }`.
 - `over` and `ballInOver` give the position: `over: 6, ballInOver: 2` is shown as 6.2. A wide or no-ball has the position of the next legal ball.
 - `seq` keeps increasing across demo cycles, so `since` works across a cycle boundary.
 
-**Example:** `GET /api/matches/demo/balls?since=10` returns seq 11, 12, 13 … up to the latest.
+**Example:** `GET /api/matches/demo/balls?since=10&limit=3` returns seq 11, 12, 13 with `nextSince: 13` and, if seq 14 exists, `hasMore: true`.
 
 **Errors**
 - `400` `{ "error": "Validation failed", "details": ["since must be a whole number of 0 or more"] }` for `since=-1`, `1.5`, `abc`, an empty value, `1e3`, `since` given twice, or a number above `9007199254740991` (`Number.MAX_SAFE_INTEGER`).
+- `400` `{ "error": "Validation failed", "details": ["limit must be a whole number from 1 to 500"] }` for `limit=0`, `501`, `-1`, `1.5`, `abc`, an empty value, `1e3`, or `limit` given twice. If both are invalid, both messages are listed. Validation runs before the match is looked up.
 - `400` `{ "error": "Invalid URL encoding" }` when the match ID in the path is not valid percent-encoding, e.g. `/api/matches/%E0%A4%A/balls`.
 - `404` `{ "error": "Match not found" }`
 - `500` `{ "error": "Internal server error" }` if the database fails (details are only logged on the server).

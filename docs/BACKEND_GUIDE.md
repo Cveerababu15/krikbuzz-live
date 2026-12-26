@@ -194,9 +194,9 @@ Two public, read-only endpoints. Full request and response examples are in `API_
 | File | Layer | Responsibility |
 |---|---|---|
 | `src/routes/matchRoutes.js` | Route | `GET /` → `getMatches`, `GET /:id/balls` → `getMatchBalls`. Mounted at `/api/matches` in `app.js`. No auth middleware. |
-| `src/controllers/matchController.js` | Controller | Validates the query, calls the service, sends `{ matches }` or `{ balls }` with status 200 |
-| `src/validators/matchValidators.js` | Validation | `validateBallHistoryQuery(query)` → `{ since }`. Omitted gives 0; anything but a single string of digits that is a safe integer (at most `Number.MAX_SAFE_INTEGER`) gives 400, before any database query runs. |
-| `src/services/matchService.js` | Service | Adds `listMatches()` and `getBallsSince(publicId, since)` |
+| `src/controllers/matchController.js` | Controller | Validates the query, calls the service, sends `{ matches }` or `{ balls, nextSince, hasMore }` with status 200 |
+| `src/validators/matchValidators.js` | Validation | `validateBallPageQuery(query)` → `{ since, limit }` for `/balls`: `since` defaults to 0 and must be a single string of digits that is a safe integer; `limit` defaults to 500 and must be a single string of digits from 1 to 500. Both problems are listed together, with 400, before any database query runs. `validateBallHistoryQuery(query)` → `{ since }` stays for the WebSocket and commentary validators. |
+| `src/services/matchService.js` | Service | `listMatches()` and `getBallPage(publicId, since, limit)`, which reuses `getBallsAfter(match, since, limit + 1)`, the same indexed query as the WebSocket replay |
 | `src/serializers/matchSerializers.js` | Serializer | `toMatchResponse(match)` and `toBallResponse(ball, matchId)`: explicit allowlists of the fields sent to clients |
 
 ### Request flow
@@ -210,14 +210,16 @@ GET /api/matches
         map(toMatchResponse)
   ← 200 { matches: [...] }
 
-GET /api/matches/:id/balls?since=N
+GET /api/matches/:id/balls?since=N&limit=L
   matchRouter → getMatchBalls
-    → validateBallHistoryQuery(req.query)       400 if since is invalid
-    → getBallsSince(req.params.id, since)
+    → validateBallPageQuery(req.query)          400 if since or limit is invalid (both listed)
+    → getBallPage(req.params.id, since, limit)
         findMatchByPublicId(id)                  404 if unknown (Module 3 function, reused)
-        Ball.find({ match: match._id, seq: { $gt: since } }).sort({ seq: 1 }).lean()
-        map(toBallResponse(ball, match.publicId))
-  ← 200 { balls: [...] }
+        getBallsAfter(match, since, limit + 1)
+          Ball.find({ match: match._id, seq: { $gt: since } }).sort({ seq: 1 }).limit(limit + 1).lean()
+          map(toBallResponse(ball, match.publicId))
+        balls = first `limit`; nextSince = last seq (or since); hasMore = more than `limit` were read
+  ← 200 { balls: [...], nextSince, hasMore }
 ```
 
 Errors are thrown, not caught: Express 5 forwards them to `errorHandler`, which returns 400/404 for `ApiError` and 500 `Internal server error` for anything else, such as a lost database connection.

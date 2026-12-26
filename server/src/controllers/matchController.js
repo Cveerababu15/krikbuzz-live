@@ -1,5 +1,5 @@
-import { validateBallHistoryQuery } from '../validators/matchValidators.js';
-import { listMatches, getBallsSince, findMatchByPublicId } from '../services/matchService.js';
+import { validateBallPageQuery } from '../validators/matchValidators.js';
+import { listMatches, getBallPage, findMatchByPublicId } from '../services/matchService.js';
 import { simulationManager } from '../simulator/simulationManager.js';
 
 export async function getMatches(req, res) {
@@ -7,10 +7,11 @@ export async function getMatches(req, res) {
   res.status(200).json({ matches });
 }
 
+// Input is validated before the match is looked up, so a bad query is 400
+// even for an unknown match.
 export async function getMatchBalls(req, res) {
-  const { since } = validateBallHistoryQuery(req.query);
-  const balls = await getBallsSince(req.params.id, since);
-  res.status(200).json({ balls });
+  const { since, limit } = validateBallPageQuery(req.query);
+  res.status(200).json(await getBallPage(req.params.id, since, limit));
 }
 
 // Starts (or resumes) continuous simulation. started is false when this process
