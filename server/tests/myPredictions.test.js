@@ -18,6 +18,7 @@ const { OverGate } = await import('../src/models/OverGate.js');
 const { createMatch, startMatch, recordDelivery, findMatchByPublicId } = await import('../src/services/matchService.js');
 const { settlePendingPredictions } = await import('../src/services/predictionService.js');
 const { createAuthToken } = await import('../src/services/authService.js');
+const { validateMyPredictionsQuery } = await import('../src/validators/predictionValidators.js');
 
 const MATCH_ID = 'my-pred-match';
 const PREDICTION_KEYS = ['actualBucket', 'actualRuns', 'bucket', 'createdAt', 'cycle', 'id', 'innings', 'matchId', 'over', 'points', 'scoredAt', 'status'];
@@ -275,4 +276,65 @@ test('the query uses the unique prediction index for both the filter and the ord
   assert.ok(!stages.some((stage) => stage.stage === 'SORT'), 'expected no SORT stage');
   assert.equal(explained.executionStats.nReturned, 10);
   assert.equal(explained.executionStats.totalDocsExamined, 10, 'only the fan\'s own documents are fetched');
+});
+
+// Regression tests added after the PR #9 review.
+
+test('returns only the requested match\'s predictions when the fan has predictions in two matches', async () => {
+  await createLiveMatch();
+  const OTHER_ID = 'my-pred-other';
+  await createMatch({ publicId: OTHER_ID, teamA: 'Delhi Daredevils', teamB: 'Kolkata Knights', oversPerInnings: 20 });
+  await startMatch(OTHER_ID);
+  const { token } = await createUser('Asha');
+  await predict(token, { innings: 1, over: 1, bucket: '0-5' });
+  const other = await fetch(`${baseUrl}/api/matches/${OTHER_ID}/predictions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ innings: 1, over: 2, bucket: '11+' }),
+  });
+  assert.equal(other.status, 201);
+
+  const first = await getMine(token);
+  assert.equal(first.status, 200);
+  assert.deepEqual(first.body.predictions.map((p) => [p.matchId, p.over, p.bucket]), [[MATCH_ID, 1, '0-5']]);
+
+  const second = await getMine(token, '', OTHER_ID);
+  assert.equal(second.status, 200);
+  assert.deepEqual(second.body.predictions.map((p) => [p.matchId, p.over, p.bucket]), [[OTHER_ID, 2, '11+']]);
+});
+
+test('a valid token for a deleted user gets 401 and no prediction data', async () => {
+  await createLiveMatch();
+  const { user, token } = await createUser('Ghost');
+  await predict(token, { innings: 1, over: 3, bucket: '6-10' });
+  await User.deleteOne({ _id: user._id });
+
+  const response = await getMine(token);
+  assert.equal(response.status, 401);
+  assert.deepEqual(response.body, { error: 'User no longer exists' });
+});
+
+test('an operator in the query (cycle[$gt]=0) cannot change the database filter', async () => {
+  const match = await createLiveMatch();
+  const asha = await createUser('Asha');
+  const ravi = await createUser('Ravi');
+  await insertPrediction(asha.user, match, { cycle: 1, over: 4 });
+  await insertPrediction(ravi.user, match, { cycle: 1, over: 5 });
+  // Earlier and later cycles that a { $gt: 0 } filter would also match.
+  await insertPrediction(asha.user, match, { cycle: 2, over: 6 });
+  await insertPrediction(ravi.user, match, { cycle: 3, over: 7 });
+
+  for (const query of ['?cycle[$gt]=0', '?cycle[%24gt]=0', '?cycle[$ne]=1']) {
+    const response = await getMine(asha.token, query);
+    // The query parser keeps "cycle[$gt]" as its own key, so cycle is absent
+    // and the current cycle is used: a plain number, never an operator.
+    assert.equal(response.status, 200, query);
+    assert.equal(response.body.cycle, 1, query);
+    assert.deepEqual(response.body.predictions.map((p) => [p.cycle, p.over]), [[1, 4]], query);
+  }
+
+  // If the parser ever produced an object, the validator would still refuse it.
+  for (const cycle of [{ $gt: '0' }, { $ne: '1' }, ['1', '2']]) {
+    assert.throws(() => validateMyPredictionsQuery({ cycle }), { statusCode: 400 });
+  }
 });

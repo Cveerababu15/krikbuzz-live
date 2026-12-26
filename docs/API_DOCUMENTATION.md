@@ -364,6 +364,7 @@ Each item has the same fields as the `prediction` returned by `POST /predictions
 |---|---|---|
 | 400 | `{ "error": "Validation failed", "details": ["cycle must be a whole number of 1 or more"] }` | `cycle` is `0`, negative, a decimal, not digits, empty, `1e3`, given twice, or above the largest safe integer. Checked before the match is looked up. |
 | 401 | `{ "error": "Authentication required" }` or `{ "error": "Invalid or expired token" }` | no token, or a bad or expired token |
+| 401 | `{ "error": "User no longer exists" }` | a valid token whose account has been deleted (see [Errors from protected endpoints](#errors-from-protected-endpoints-used-by-later-modules)) |
 | 403 | `{ "error": "Fan access required" }` | an admin |
 | 404 | `{ "error": "Match not found" }` | unknown match |
 
