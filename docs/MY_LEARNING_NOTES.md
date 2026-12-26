@@ -595,3 +595,45 @@ Lines are not replayed over the WebSocket, so anything written while the socket 
 | Can old-cycle commentary show up? | No: only lines whose ball is in the current timeline are shown, and a newer-cycle page resets the store. |
 | How is the AI line marked? | An "AI" label (and "AI-generated commentary" for screen readers); template lines have no label. |
 | Why isn't the commentary feed a live region? | The scorebug already announces each ball; announcing every line too would be noise. |
+
+## Batch 2: chat, predictions, leaderboard, Ask the Match and the admin dashboard
+
+### Feature state lives at page level
+Each feature hook (`useChat`, `usePredictions`, `useLeaderboard`, `useAsk`) runs once in `MatchCentrePage` and is passed to the tabs through the outlet context. A tab is just a view: switching from Chat to Predict and back keeps the messages and the half-typed draft, and crossing the 1024 px breakpoint (where chat moves between a tab and the side column) doesn't lose anything either.
+
+### Re-sync whenever the connection comes up
+Chat messages, like commentary lines, are not replayed over the WebSocket. Every feature that needs them calls `useOnConnectionLive`, which fires each time the status turns "live", the very first time included. The lesson from F7 applied straight away instead of being rediscovered.
+
+### Match the server's rules exactly
+The server cleans chat text (control and invisible characters become spaces, whitespace collapses, trimmed) and counts characters in code points. The client does exactly the same before showing `x/280`, so the counter never says "fine" for a message the server rejects. Same idea for predictions: an over closes at its first delivery, wides included, and the client's window uses that rule rather than "the over has a legal ball".
+
+### Settlement isn't pushed, so ask at the right moment
+The server scores predictions when an over finishes but sends nothing. `overCompletionKey` changes only when an over or innings completes (or the cycle or status changes); predictions and the leaderboard re-fetch about 1.5 s after it changes, and predictions try once more after 5 s if a finished over is still pending. Polling on a timer would have worked too, but this asks only when something can have changed.
+
+### Don't move the user's choice silently
+A fan picks the default over, starts choosing a bucket, and that over begins. The first version quietly switched the form to the next over. Now the pick is pinned to the over they chose, and if it closes the form says "Over X has started, so it's closed. Showing over Y instead." A test proved it fails without the fix.
+
+### The admin dashboard only shows what the API can do
+There is no "stop simulation", no chat moderation endpoint and no status endpoint. Instead of fake buttons, the dashboard combines what exists (matches, latest balls, `/health`, commentary, chat, leaderboard) and says plainly what isn't available. The simulator "heartbeat" is the age of the latest ball against the browser clock, and the AI activity figure counts notable balls with AI lines; both are labelled as indicators.
+
+### Bugs found by testing in a real browser
+- **A race after a 4400:** the server rejects a `since` that's ahead of it (after a database reset). The hook reloaded over REST and the socket reconnected straight away, but the ref holding `lastSeq` was only updated after React rendered, so the reconnect sent the old `since`, was refused again and stopped at "Live updates paused". Fix: apply the reload to the ref immediately with the same reducer. The unit test had passed before because `act()` flushes the render before the assertion; the new test reads `since` the way the socket does, right after the reload resolves.
+- **Seven tabs on a phone:** a deep link to Ask opened with the active tab scrolled out of sight. The strip now scrolls the active tab into view (the strip only, never the page).
+
+### A Vitest trap
+`beforeEach(() => mock.mockReset())` returns the mock. Vitest treats a function returned from `beforeEach` as a cleanup and calls it after the test, which ran the mock's implementation again and broke a later assertion in a baffling way. Block bodies (`beforeEach(() => { mock.mockReset(); })`) avoid it.
+
+### Testing AI features without spending quota
+Unit tests mock the API. For the browser walkthrough, a local backend was started with the test suite's fake AI injected, so chat moderation, commentary and Ask could be seen working end to end; the real "no key" 503 path was checked with a second local backend. No live Gemini call was made.
+
+### Likely walkthrough questions
+| Question | Short answer |
+|---|---|
+| Why is chat a tab on phones but a side column on desktop? | On a phone the score and timeline need the full width; at 1024 px and up there's room for both, and fans can chat while watching. |
+| Why doesn't your own message appear instantly? | It appears when the server broadcasts it, after moderation; no optimistic copy means no duplicates and no "posted" message that was then rejected. |
+| What happens when you're rate limited? | The draft is kept, the alert and button count down from the server's `retryAfterSeconds`, and Send is disabled until then. |
+| How do you know when to refresh predictions? | A key that changes when an over completes; re-fetch shortly after, retry once if still pending. |
+| Can a fan predict an over that's already started? | No: the client closes it at the first delivery, and the server rejects it with 409 anyway. |
+| How are leaderboard ties shown? | Same rank, shown as `=2`. |
+| Can Ask the Match make things up? | The server picks fact ids from facts built from the stored balls and writes the answer from those facts; the client shows it verbatim with the facts behind it. |
+| What can the admin dashboard not do? | Stop a simulation, moderate chat, manage users or create matches: the API has no endpoints for them. |

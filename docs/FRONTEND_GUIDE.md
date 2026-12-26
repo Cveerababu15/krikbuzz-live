@@ -57,7 +57,8 @@ client/
     ├── App.jsx                ThemeProvider → AuthProvider → RouterProvider
     ├── app/                   router.jsx, NotFoundPage, RouteError
     ├── config/env.js          VITE_* variables, config error detection
-    ├── api/                   client.js (axios), errors.js (ApiError), auth.js, matches.js
+    ├── api/                   client.js (axios), errors.js (ApiError), auth.js, matches.js, commentary.js,
+    │                          chat.js, predictions.js (also the leaderboard), ask.js, system.js (/health)
     ├── live/matchSocket.js    native WebSocket client (no React)
     ├── live/liveEvents.js     typed event bus for chat and commentary messages
     ├── features/
@@ -66,14 +67,19 @@ client/
     │   ├── matches/           DashboardPage, FeaturedMatch, MatchRow, useMatchList
     │   ├── commentary/        useCommentary, commentaryStore (reducer + selectors), CommentaryFeed, AiBadge
     │   ├── match-centre/      MatchCentrePage + tabs, useMatchCentre, matchStore (reducer),
-    │   │                      cricket.js and scorecard.js (pure rules), components/
+    │   │                      cricket.js, scorecard.js, overCompletion.js (pure rules), components/
+    │   ├── chat/              useChat, chatStore (reducer), ChatPanel, ChatMessageList, ChatComposer
+    │   ├── predictions/       usePredictions, predictionRules, PredictionPanel, MyPredictions
+    │   ├── leaderboard/       useLeaderboard, leaderboardRules, LeaderboardTable, LeaderboardView
+    │   ├── ask/               useAsk, askRules, AskPanel, AskAnswer
     │   ├── account/           AccountPage (protected)
-    │   └── admin/             AdminPage (admin only)
-    ├── components/            Button, TextField, StatusBadge, LiveDot, Skeleton,
+    │   └── admin/             AdminPage, useAdminOverview, adminRules (admin only)
+    ├── components/            Button, TextField, StatusBadge, LiveDot, Skeleton, SignInPrompt,
     │                          EmptyState/ErrorState/Notice, SectionHeading, Logo, ThemeToggle, icons
     ├── layouts/AppShell.jsx   header, navigation, session notice, footer
-    ├── hooks/                 usePageTitle, useDocumentVisible, useNow
-    ├── lib/                   cx, format (Intl), storage (safe localStorage)
+    ├── hooks/                 usePageTitle, useDocumentVisible, useNow, useMediaQuery, useCountdown,
+    │                          useOnConnectionLive
+    ├── lib/                   cx, format (Intl), storage (safe localStorage), text (server-matching text cleaning)
     ├── styles/index.css       tokens, both themes, motion rules
     └── test/                  setup, ball factory, test JWTs
 ```
@@ -86,15 +92,19 @@ Feature folders own their components, hooks and logic. Cricket rules (`cricket.j
 |---|---|---|
 | `/` | Dashboard: featured match (live), other matches by status | public |
 | `/matches/:matchId` | Match centre, **Live** tab (ball-by-ball timeline) | public |
-| `/matches/:matchId/scorecard` | Scorecard tab | public |
-| `/matches/:matchId/info` | Match information tab | public |
+| `/matches/:matchId/predict` | Predict an over, my predictions, top 10 | public; predicting needs a fan account |
+| `/matches/:matchId/leaderboard` | Full leaderboard (top 50) | public |
+| `/matches/:matchId/scorecard` | Scorecard tab (with the innings summary) | public |
+| `/matches/:matchId/chat` | Fan chat (under 1024 px; at 1024 px and up it redirects to Live, as chat is in the side column) | public; posting needs a fan account |
+| `/matches/:matchId/ask` | Ask the Match | public; asking needs an account (fan or admin) |
+| `/matches/:matchId/info` | Match information tab (with the innings summary) | public |
 | `/login`, `/signup` | Auth pages | signed-out only (`GuestOnly`) |
 | `/account` | Profile and session | signed in (`RequireAuth`) |
-| `/admin` | Start / resume a simulation | admin (`RequireAuth` + `RequireRole`) |
+| `/admin` | Admin dashboard (see below) | admin (`RequireAuth` + `RequireRole`) |
 | `/logout` | Ends the session, goes home | anyone |
 | `*` | 404 | public |
 
-Following a match is public, like the API. Batch 2 adds fan-only actions (predictions, chat) inside the match centre; signed-out visitors will see a "Log in to …" prompt there rather than a blocked page.
+Following a match is public, like the API. Fan-only actions (predicting, posting in chat) sit inside the match centre: signed-out visitors see "Log in with a fan account to …" with Log in / Sign up links that return them to the same tab, and admins see a short note saying admin accounts can't do that (they can still read chat and ask questions).
 
 ## Design system
 
@@ -182,7 +192,7 @@ useMatchCentre(matchId)
 | `stop()` (unmount) | closes the socket; its late events are ignored (generation counter), which also makes React StrictMode's double mount safe |
 | a new connection while one is open or closing | the old socket is detached and closed first, so there is never more than one (e.g. a reconnect requested during the 4400 reload) |
 
-Every reconnect uses `since = lastSeq` from the store, so the server sends exactly the missed balls; balls still queued from the old connection are dropped when a 4400 forces a reload. The connection pill (`ConnectionStatus`) shows Connecting / Live updates on / Reconnecting in Ns (with "Retry now") / Offline / paused. Screen readers hear each change of state once, through a separate live region without the per-second countdown.
+Every reconnect uses `since = lastSeq` from the store, so the server sends exactly the missed balls; balls still queued from the old connection are dropped when a 4400 forces a reload. After that reload the store's ref is updated at once (not on the next render), because the socket reconnects as soon as the reload resolves: before this was fixed in Batch 2, a database reset left the page at "Live updates paused" (found in a browser check, now covered by a hook test). The connection pill (`ConnectionStatus`) shows Connecting / Live updates on / Reconnecting in Ns (with "Retry now") / Offline / paused. Screen readers hear each change of state once, through a separate live region without the per-second countdown.
 
 **Why the batch flushes on a timer too:** the first version flushed only on `requestAnimationFrame`. A browser test showed that frames don't run in a background tab, so the store, and therefore the `since` used for reconnecting, fell behind the balls already received. The flush now runs on the next frame **or** after 150 ms, whichever comes first; a hook test stubs frames that never fire to keep it that way.
 
@@ -221,6 +231,55 @@ Only one request runs at a time; a trigger during a request queues exactly one f
 
 **UI (`CommentaryFeed.jsx`):** newest first, each line with its ball chip and over number; only lines whose ball is in the current timeline are shown, so an early line waits for its ball and older-cycle lines never appear. AI lines carry an **AI** label (with "AI-generated commentary" for screen readers); template lines have none. 10 lines first, "Show more commentary" adds 20. States: loading skeleton, "No commentary yet", "Writing commentary for 12.3…" for a pending ball, an error with "Try again" for a failed first load, and a small "Reload commentary" link if a later refresh fails. The feed is **not** a live region: the scorebug already announces each ball, so lines aren't read twice. In the over's ball-by-ball list, a ball's commentary line replaces the generated description when it exists.
 
+## Fan chat (F6)
+
+**Where:** a side column on the right of the match centre at **1024 px and up** (it replaced the old rail; the innings summary moved into the Scorecard and Info tabs at every width), and a **Chat** tab below 1024 px. One `useChat` instance lives in `MatchCentrePage`, so messages and a half-typed draft survive tab switches and the 1024 px breakpoint.
+
+**Data:** `GET /api/matches/:id/chat?limit=50` (oldest first) when the page is ready and again every time the connection comes up (chat isn't replayed over the WebSocket), plus live `chat` messages from the event bus. `chatStore.js` merges them by `id`, sorts by `createdAt` then `id`, and keeps the newest 200.
+
+**Posting:** `POST /api/matches/:id/chat {text}`, fans only. The draft is cleaned exactly like the server does it (control and invisible characters become spaces, whitespace collapses, trimmed) and counted in code points: a counter shows `x/280`, and an empty or over-long message can't be sent. Enter sends (messages are one line: the server collapses whitespace). The message appears when the server broadcasts it (no optimistic copy, so it can never appear twice). On failure the draft is **kept** and an alert explains why:
+
+| Status | Shown |
+|---|---|
+| 422 | "Your message wasn't posted because it didn't pass moderation. Edit it and try again." |
+| 429 | "You're sending messages too quickly. You can send again in Ns." The button reads "Wait Ns" and is disabled (uses `retryAfterSeconds`, 10 s if missing) |
+| 503 | moderation is unavailable (the server fails closed without Gemini), try again shortly |
+| network, 401/403/404 | the matching message |
+
+**List:** a `role="log"` region; it stays at the bottom while you're at the bottom, and otherwise shows "N new messages ↓" instead of jumping. Your own messages are marked **You**.
+
+## Predictions (F4)
+
+**Predict tab:** choose one of the next three overs of the current innings, then a bucket: **0–5**, **6–10** or **11+** runs (extras included). Exact bucket 10 points, neighbouring bucket 3, otherwise 0. `POST /api/matches/:id/predictions {innings, over, bucket}` (`over` is 0-based; the UI shows overs 1-based).
+
+`predictionWindow(summary, balls)` decides what is shown: open, match not live, match completed, innings break, or syncing. An over closes at its first delivery (a wide counts). If the over you picked starts while you're choosing, the form keeps your bucket and says "Over X has started, so it's closed. Showing over Y instead." rather than switching silently. Server 409s (closed, already predicted, not live, wrong innings) get their own messages; "closed" and "already submitted" also re-fetch your predictions.
+
+**My predictions:** `GET /api/matches/:id/predictions/me` (current playthrough): each pick with its status, **Pending** (waiting for the over), **Scored** (actual runs and points) or **Void**, and the playthrough total. Settlement happens on the server and isn't pushed, so the hook re-fetches about 1.5 s after an over or innings completes (`overCompletionKey`), once more after 5 s if a finished over is still pending, when the connection comes up, and when the cycle changes.
+
+## Leaderboard (F5)
+
+`GET /api/matches/:id/leaderboard?limit=50`. The **Leaderboard** tab shows the full table; the Predict tab shows a **Top 10** with a link to it. Ties share a rank and show as `=2`. Your own row is highlighted, marked **You** and `aria-current`, and if you're outside the list a line says where you stand (or that you haven't scored yet). It refreshes about 1.5 s after each completed over, when the connection comes up, when the tab becomes visible again, and with a Refresh button.
+
+## Ask the Match (F8)
+
+A question box (`x/300`, cleaned like chat) with example questions that only fill the box. `POST /api/matches/:id/ask {question}` for any signed-in user. The server answers from facts it builds from the stored balls; the client shows the answer **verbatim**, with a "Based on N match facts" disclosure listing each fact and its kind (ball, batter, bowler, over, extras, fall of wicket, innings total, target, match, result). A refusal shows "Couldn't answer" with an explanation of its reason (`insufficient_data`, `unsupported_question`, `invalid_selection`, `incomplete_history`, `history_too_large`). 429 shows a countdown (30 s fallback) and 503 says the AI service isn't responding; both keep the question. A screen-reader-only live region says "Answer ready." or "Couldn't answer that question." The session's questions and answers are listed newest first and kept while you switch tabs, but not across reloads.
+
+## Admin dashboard
+
+`/admin`, admin accounts only. Built **only on existing endpoints**; nothing here changes the backend.
+
+| Card | Source | Notes |
+|---|---|---|
+| Matches and simulator | `GET /api/matches`, latest ball per live match, `POST /api/matches/:id/simulate` | status, score, cycle, last seq, **Start / resume** with the server's answer ("started", "already simulating"…) |
+| Simulator heartbeat | latest ball's `createdAt` | "Bowling: last ball 3s ago", or **Idle** after 10 s with no ball (the simulator bowls every 2.5 s). Uses this browser's clock, so it is approximate |
+| Server health | `GET /health` (root, not `/api`) | API and database status and uptime; the 503 "degraded" body is read too |
+| AI commentary activity | last 40 balls + commentary of the featured match | of the recent notable balls (wicket, four or six off the bat, innings/match end, the server's rules), how many have AI lines. An indicator, not an official status |
+| Fan chat (read only) | latest 20 messages | no moderation controls: the API has none |
+| Leaderboard | top 10 | |
+| Not available from here | none | the server can't stop a simulation, delete chat messages, manage users or create matches, so the dashboard doesn't pretend to |
+
+Every section loads on its own (`Promise.allSettled`), so one failing endpoint shows its own error and never hides the rest. It refreshes every 10 s while the tab is visible, plus a Refresh button. No WebSocket is opened.
+
 ## Derived scorecard
 
 `scorecard.js` builds batting, bowling and fall of wickets from the current cycle's balls with the backend's own rules (`matchFacts.js`): a wide is not a ball faced; byes and leg byes are not charged to the bowler; a run-out is not credited to the bowler. Strike rate, economy and maidens are calculated from those figures.
@@ -235,11 +294,12 @@ Before anything is shown, each innings is checked against the server's totals: r
 
 ## Responsive layout
 
-Mobile first. Checked with an automated overflow sweep at 320, 375, 430, 768, 1024, 1280 and 1920 px, on 7 pages, in both themes (98 page loads): no horizontal overflow (see TESTING.md).
+Mobile first. Checked with an automated overflow sweep at 320, 375, 430, 768, 1024, 1280 and 1920 px in both themes: Batch 1 on 7 pages (98 page loads), and Batch 2 on every match-centre tab with chat, predictions, the leaderboard and Ask filled in. No horizontal overflow (see TESTING.md).
 
 - **Under 400 px:** the header keeps the logo, theme toggle and "Log in"; "Sign up" is hidden. Scorebug stats use two columns.
 - **Phones and tablets:** one column. The match-centre tab bar is **sticky** under the header and carries a mini score (`CC 121/5 (16.3)`), so the score stays visible while scrolling the timeline. Wide tables scroll inside their own container.
-- **1024 px and up:** a two-column match centre with a sticky right rail (innings summary, match facts). In Batch 2 the rail is where chat goes.
+- **1024 px and up:** a two-column match centre whose sticky right column is **fan chat** (24rem). The Chat tab is hidden and `/chat` redirects to Live. The innings summary is in the Scorecard and Info tabs at every width.
+- **The tab strip** has seven tabs below 1024 px and scrolls sideways on phones; the active tab is scrolled into view (the strip only, never the page), so a deep link to Ask or Match info shows where you are.
 - Content is capped at 1440 px and centred. `min-w-0` on flex/grid children, truncation for team names, `break-words` for user-supplied text. There are no fixed widths, and vertical scrolling is never disabled.
 
 ## Motion
@@ -262,6 +322,8 @@ CSS only (transform and opacity):
 
 Skip link; landmarks (`header`, `nav`, `main`, `aside`, `footer`); one `h1` per page; labelled form fields with `aria-invalid` and `aria-describedby`; focus moved to the first invalid field; visible focus rings; `aria-current` on the active tab and breadcrumb; `aria-expanded` on over disclosures; screen-reader text for every ball chip; a polite live region announcing the latest ball and score; table captions and `scope`; the WCAG AA contrast test above.
 
+Batch 2: chat is a `role="log"` region with a labelled message box, and its errors are alerts; prediction choices are real radio inputs in fieldsets with legends (visually hidden, with a focus ring on the card); the leaderboard marks your row with `aria-current`; Ask announces "Answer ready." or "Couldn't answer that question." once; countdowns are in the visible text, not announced every second. An automated check on every match-centre tab found no unnamed controls, duplicate ids, heading jumps or unlabelled graphics.
+
 ## Deployment (Vercel)
 
 - Project root `client/`, build `npm run build`, output `dist/` (also in `vercel.json`).
@@ -278,5 +340,11 @@ Skip link; landmarks (`header`, `nav`, `main`, `aside`, `footer`); one `h1` per 
 | No striker information | can't show who is on strike | not shown |
 | No GET for a fan's own predictions | Batch 2 (predictions) | resolved: `GET /api/matches/:id/predictions/me` was added in PR #9 |
 | Production simulator looked idle during development (lastSeq stayed at 33) | no live balls on production | set `SIMULATOR_ENABLED=true` on Render or start it from `/admin` |
-| Bundle 465 KB (147 KB gzipped) in one chunk | first load | route-level code splitting is planned for Batch 3 |
-| Commentary from the local backend is template-only without a Gemini key | the AI label was verified in component tests, not with live AI lines | check with a key before release |
+| Bundle 510 KB (159 KB gzipped) in one chunk; Vite warns above 500 KB | first load | route-level code splitting (admin, Ask) is planned for Batch 3 |
+| No Gemini calls were made during development | AI lines, moderation and Ask answers were checked against a **mocked** AI (unit tests, and a local backend with the test suite's fake AI); the real 503 path was checked without a key | try once with a real key before release (needs the owner's go-ahead: it uses quota) |
+| Prediction settlement isn't pushed | scores appear about 1.5 s after an over (5 s retry) | fine for a demo; a `prediction`/`leaderboard` WebSocket message would make it instant |
+| Chat loads the latest 50 messages; older ones can't be paged | long chats show only recent history | the API has no cursor for chat |
+| Ask history lives in memory | lost on reload | by design: answers describe the match at that moment |
+| Admin heartbeat uses the browser clock | can be off by the clock skew | labelled as approximate; a server status endpoint would make it exact |
+| Admin can't stop a simulation or moderate chat | dashboard is read-mostly | the API has no such endpoints; listed on the dashboard |
+| Tab switches use view transitions | while a hidden or throttled tab is mid-transition the snapshot overlay can be 15 px wider than the viewport (body clips it) | cosmetic, only during the 160 ms cross-fade |

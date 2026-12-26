@@ -2,7 +2,7 @@
 
 A real-time cricket match centre with AI features: live ball-by-ball scores over WebSocket, predictions, a leaderboard, moderated fan chat, AI commentary and "Ask the Match". Built for the AccioJob India AI Open, Round 2.
 
-The project has two parts: an Express + MongoDB backend in `server/` (REST API, WebSocket server, ball simulator, Gemini integration) and a React frontend in `client/`. The frontend currently covers the foundation, themes, accounts, the dashboard, the live match centre and AI commentary; predictions, fan chat and Ask the Match have backend APIs but no screens yet.
+The project has two parts: an Express + MongoDB backend in `server/` (REST API, WebSocket server, ball simulator, Gemini integration) and a React frontend in `client/`. The frontend covers the foundation, themes, accounts, the dashboard, the live match centre, AI commentary, fan chat, predictions, the leaderboard, Ask the Match and an admin dashboard.
 
 ## Build status
 
@@ -18,7 +18,7 @@ The project has two parts: an Express + MongoDB backend in `server/` (REST API, 
 | 8. Fan chat with rate limit and AI moderation | Done and tested (in-memory database, fake AI; opt-in live Gemini tests passed with a real key) |
 | 9. AI commentary and Ask the Match (Gemini) | Done and tested (in-memory database, fake AI; opt-in live Gemini tests passed with a real key) |
 | 10. React frontend, Batch 1 (foundation, themes, auth, dashboard, live match centre, WebSocket live updates) | Done and tested (unit and component tests; live updates and recovery checked in a browser against a local backend) |
-| 10. React frontend, Batch 2 (live event foundation and AI commentary done; fan chat, predictions, leaderboard and Ask the Match next) | In progress |
+| 10. React frontend, Batch 2 (live event foundation, AI commentary, fan chat, predictions, leaderboard, Ask the Match, admin dashboard) | Done and tested (unit, component and integration tests; a browser walkthrough against local backends with a mocked AI and with no key; no live Gemini calls) |
 | 10. React frontend, Batch 3 (polish) | Not started |
 | 11. Deployment | Backend deployed on Render; frontend not deployed yet (Vercel planned) |
 
