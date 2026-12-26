@@ -182,12 +182,12 @@ The demo match must always be `demo` and keep playing forever. Every replay is a
 
 ### The two endpoints
 - `GET /api/matches` answers "which matches are there, and what's the score?" It returns `{ "matches": [...] }`.
-- `GET /api/matches/:id/balls?since=N&limit=L` answers "give me the next balls after ball N". It returns `{ "balls": [...], "nextSince": ..., "hasMore": ... }`, oldest first, at most 500 per request.
+- `GET /api/matches/:id/balls?since=N&limit=L` answers "give me the next balls after ball N". `since` defaults to 0 and `limit` defaults to 500 (also the maximum). It returns `{ "balls": [...], "nextSince": ..., "hasMore": ... }`, oldest first, at most `limit` balls per request.
 
 Both are **public**: a fan can watch the score without logging in. They only read data, so there's nothing to protect.
 
 ### What `since` means
-`since` is "the last ball I already have". The server returns every ball with a **bigger** `seq`.
+`since` is "the last ball I already have". The server returns the next balls with a **bigger** `seq`, at most `limit` of them (default and maximum 500), plus `nextSince` and `hasMore`.
 - A new visitor sends nothing (or `since=0`) and gets the first page, then follows `nextSince` while `hasMore` is true to get the whole history.
 - A fan whose connection dropped after ball 41 sends `since=41` and gets 42, 43, … with nothing missed and nothing repeated.
 - Because `seq` is never reset (Module 3), this works even across a demo cycle.
@@ -196,7 +196,7 @@ Both are **public**: a fan can watch the score without logging in. They only rea
 ```
 GET /api/matches/demo/balls?since=10
 → route matches "/:id/balls"            (id = "demo")
-→ controller checks since               ("10" → 10, or 400)
+→ controller checks since and limit     ("10" → 10, limit omitted → 500, or 400)
 → service finds the match by publicId   (404 if unknown)
 → Ball.find({ match: <its _id>, seq: { $gt: 10 } }).sort({ seq: 1 }).limit(501)
 → serializer keeps only the public fields
@@ -207,7 +207,7 @@ GET /api/matches/demo/balls?since=10
 The unique `{ match: 1, seq: 1 }` index from Module 3 stores balls already ordered by match, then seq. MongoDB jumps straight to "this match, seq above 10" and reads forward, so it never has to scan other matches' balls or sort in memory.
 
 ### Paging ball history (added before deployment, B1)
-- **Why the old query was dangerous:** `since=0` read **every** ball of the match in one query and built one huge response. The simulator adds about 34,500 balls a day, so after a few days a single request could use hundreds of MB of memory and crash a 512 MB server.
+- **Why the old (pre-B1) query was dangerous:** before B1, `since=0` read **every** ball of the match in one query and built one huge response. The simulator adds about 34,500 balls a day, so after a few days a single request could use hundreds of MB of memory and crash a 512 MB server.
 - **How cursor pagination works:** the client says "I have everything up to seq N" (`since=N`). The server returns the next `limit` balls after N, oldest first, plus `nextSince` (the last seq it sent) and `hasMore`. The client asks again with `since=nextSince` until `hasMore` is false.
 - **Why `limit + 1`:** the server asks MongoDB for one ball more than it returns. If that extra ball exists, there is another page (`hasMore: true`). This costs one extra document instead of a second "count" query.
 - **Why `seq` and not an offset (`skip`):** an offset says "skip the first 1,000 balls", so it shifts if balls are added or removed, and MongoDB still has to walk past every skipped ball. A `seq` cursor says "balls after seq 1,000": the index jumps straight there, and new balls can only appear after the cursor.
@@ -218,8 +218,8 @@ The unique `{ match: 1, seq: 1 }` index from Module 3 stores balls already order
 ### Why serializers (allowlists)
 Sending a database document straight to the client would also send `_id`, `__v` and the internal `match` ObjectId. A serializer builds a new object with **only** the fields we list. If someone adds a field to the model later, it stays private until it is added to the serializer on purpose.
 
-### Validating `since`
-Query values arrive as text. Only a single string of digits is accepted (`"0"`, `"10"`). `-1`, `1.5`, `abc`, `1e3`, an empty value, or `since` given twice all return 400. That also blocks query injection: the value reaching MongoDB is always a plain number, never an object like `{ "$gt": ... }`.
+### Validating `since` and `limit`
+Query values arrive as text. Only a single string of digits is accepted (`"0"`, `"10"`). `-1`, `1.5`, `abc`, `1e3`, an empty value, or `since` given twice all return 400. `limit` follows the same rules and must be from 1 to 500; if both are invalid, both errors are listed. That also blocks query injection: the value reaching MongoDB is always a plain number, never an object like `{ "$gt": ... }`.
 
 ### The `demo` match at startup
 `server.js` calls `ensureDemoMatch()` after connecting. It creates `demo` only if it's missing (an upsert with `$setOnInsert`), so restarting the server any number of times never duplicates or resets it.
@@ -228,9 +228,9 @@ Query values arrive as text. Only a single string of digits is accepted (`"0"`, 
 | Question | Short answer |
 |---|---|
 | Why `$gt` and not `$gte`? | `since` is the last ball the client **has**, so it must not be sent again |
-| Why is ball history paged? | The demo adds about 34,500 balls a day. One unbounded request would load all of them into memory and could crash the server, so each request returns at most 500 and the client follows `nextSince`. |
+| Why is ball history paged? | The demo adds about 34,500 balls a day. Before B1, one unbounded request loaded all of them into memory and could crash the server. Now each request returns at most `limit` balls (default and maximum 500) and the client follows `nextSince` while `hasMore` is true. |
 | How do you stop one match's balls showing up in another? | The query filters on the match's own `_id`, and a test checks two interleaved matches |
-| What does an unknown match return? | 404 `Match not found`. A bad `since` returns 400. A database failure returns 500 without internal details. |
+| What does an unknown match return? | 404 `Match not found`. A bad `since` or `limit` returns 400. A database failure returns 500 without internal details. |
 | What about a broken URL like `/api/matches/%E0%A4%A/balls`? | Express can't decode the `%` sequence and raises a `URIError` marked as 400. `errorHandler` maps it to 400 `Invalid URL encoding`; before that fix, it fell through to the generic 500. |
 | Why check `Number.isSafeInteger`? | Above 9007199254740991 JavaScript numbers lose precision, so `since` could silently become a different number. Such values are rejected with 400. |
 | Why are live matches listed first? | That's what a fan wants to see. Newest first within each status. |

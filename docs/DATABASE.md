@@ -110,7 +110,7 @@ One document per delivery. Balls are never updated or deleted by the scoring cod
 | `scoreAfter` | `{ runs, wickets, legalBalls }` | the innings score after this ball |
 | `createdAt` | Date | automatic (no `updatedAt`) |
 
-**Indexes:** `_id`, `match_1_seq_1` (**unique**), and `match_1_cycle_1_innings_1_over_1`. The unique index stops two balls from ever sharing a seq in the same match, and it also serves the replay query `find({ match, seq: { $gt: since } }).sort({ seq: 1 })` (REST and WebSocket). The second index finds the balls of one over when predictions are scored, without scanning the match's whole history.
+**Indexes:** `_id`, `match_1_seq_1` (**unique**), and `match_1_cycle_1_innings_1_over_1`. The unique index stops two balls from ever sharing a seq in the same match, and it also serves the replay query `find({ match, seq: { $gt: since } }).sort({ seq: 1 }).limit(n)` (REST pages read `limit + 1`, at most 501; the WebSocket replay reads in pages too). The second index finds the balls of one over when predictions are scored, without scanning the match's whole history.
 
 ```json
 {

@@ -156,11 +156,11 @@ With no matches the response is `{ "matches": [] }`. The permanent `demo` match 
 
 Returns the stored balls of the match whose `seq` is greater than `since`, **one page at a time**, in ascending `seq` order.
 
-> **Contract change (B1):** previously one request returned every ball after `since`, with no limit. Now each request returns at most `limit` balls (default and maximum 500). To get the full history, keep requesting with `since=<nextSince>` while `hasMore` is `true`. Ball fields are unchanged.
+> **Contract change (B1):** pre-B1 behaviour (no longer current): one request returned every ball after `since`, with no limit, as `{ "balls": [...] }`. Now each request returns at most `limit` balls (default and maximum 500). To get the full history, keep requesting with `since=<nextSince>` while `hasMore` is `true`. Ball fields are unchanged.
 
 - **Auth:** none (public)
 - **`since`:** optional, default `0`. A single string of digits, at most `9007199254740991` (`Number.MAX_SAFE_INTEGER`). A value at or beyond the latest seq returns an empty page.
-- **`limit`:** optional, default `500`. A single string of digits from `1` to `500`.
+- **`limit`:** optional, default `500`, maximum `500`. A single string of digits from `1` to `500`.
 - **200 OK**
 
 ```json
@@ -200,7 +200,7 @@ Returns the stored balls of the match whose `seq` is greater than `since`, **one
 ```
 since = 0
 repeat:
-  page = GET /api/matches/demo/balls?since=<since>
+  page = GET /api/matches/demo/balls?since=<since>     (limit omitted → 500)
   add page.balls
   since = page.nextSince
 until page.hasMore is false
