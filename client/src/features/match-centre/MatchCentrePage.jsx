@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useCallback, useMemo } from 'react';
 import { Link, Navigate, NavLink, Outlet, useOutletContext, useParams } from 'react-router';
 import { useMatchCentre } from './useMatchCentre.js';
 import { deriveScorecard } from './scorecard.js';
@@ -22,10 +22,18 @@ import { CommentaryFeed } from '../commentary/CommentaryFeed.jsx';
 import { useChat } from '../chat/useChat.js';
 import { ChatPanel } from '../chat/ChatPanel.jsx';
 import { LARGE_SCREEN_QUERY, useMediaQuery } from '../../hooks/useMediaQuery.js';
+import { useAuth } from '../auth/useAuth.js';
+import { overCompletionKey } from './overCompletion.js';
+import { usePredictions } from '../predictions/usePredictions.js';
+import { isOverdue } from '../predictions/predictionRules.js';
+import { PredictionPanel } from '../predictions/PredictionPanel.jsx';
+import { MyPredictions } from '../predictions/MyPredictions.jsx';
+import { RoleNotice, SignInPrompt } from '../../components/SignInPrompt.jsx';
 
 // On large screens chat lives in the side column, so its tab is hidden there.
 const TABS = [
   { to: '', label: 'Live', end: true },
+  { to: 'predict', label: 'Predict' },
   { to: 'scorecard', label: 'Scorecard' },
   { to: 'chat', label: 'Chat', smallScreensOnly: true },
   { to: 'info', label: 'Match info' },
@@ -85,6 +93,17 @@ export function MatchCentrePage() {
   });
   const chatFeature = useChat({ matchId, enabled: state.status === 'ready', subscribe, connectionStatus: connection.status });
   const isLargeScreen = useMediaQuery(LARGE_SCREEN_QUERY);
+  const { isFan } = useAuth();
+  const completionKey = useMemo(() => overCompletionKey(summary, balls), [summary, balls]);
+  const hasOverduePending = useCallback((prediction) => isOverdue(prediction, summary, balls), [summary, balls]);
+  const predictions = usePredictions({
+    matchId,
+    enabled: state.status === 'ready' && isFan,
+    connectionStatus: connection.status,
+    completionKey,
+    cycle: state.cycle,
+    hasOverduePending,
+  });
 
   const scorecard = useMemo(() => deriveScorecard(summary, balls), [summary, balls]);
   const thisOver = useMemo(() => currentOverBalls(balls), [balls]);
@@ -105,7 +124,7 @@ export function MatchCentrePage() {
     );
   }
 
-  const outletContext = { state, summary, balls, liveFromSeq, scorecard, reload, commentary, retryCommentary, chatFeature, isLargeScreen };
+  const outletContext = { state, summary, balls, liveFromSeq, scorecard, reload, commentary, retryCommentary, chatFeature, isLargeScreen, predictions, completionKey };
 
   return (
     <div className="mx-auto w-full max-w-[90rem] px-4 pb-12 pt-4 sm:px-6 sm:pt-6">
@@ -209,6 +228,27 @@ export function ScorecardTab() {
       <InningsSummary summary={summary} />
       <ScorecardView scorecard={scorecard} currentInnings={summary.currentInnings} onReload={reload} />
     </section>
+  );
+}
+
+// Predict tab: the form and the fan's own predictions (fans only; anyone
+// can see why they can't predict).
+export function PredictTab() {
+  const { summary, balls, predictions } = useMatchOutlet();
+  const { user, isFan } = useAuth();
+  return (
+    <div className="grid gap-6">
+      {isFan ? (
+        <>
+          <PredictionPanel summary={summary} balls={balls} predictions={predictions} />
+          <MyPredictions mine={predictions.mine} onRetry={predictions.refresh} />
+        </>
+      ) : user ? (
+        <RoleNotice>Admin accounts can't make predictions. Fans predict how many runs each over will produce.</RoleNotice>
+      ) : (
+        <SignInPrompt action="predict how many runs an over will produce" />
+      )}
+    </div>
   );
 }
 
