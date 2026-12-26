@@ -3,7 +3,7 @@ import { AppShell } from '../layouts/AppShell.jsx';
 import { RouteError } from './RouteError.jsx';
 import { NotFoundPage } from './NotFoundPage.jsx';
 import { DashboardPage } from '../features/matches/DashboardPage.jsx';
-import { ChatTab, InfoTab, LiveTab, MatchCentrePage, PredictTab, ScorecardTab } from '../features/match-centre/MatchCentrePage.jsx';
+import { ChatTab, InfoTab, LeaderboardTab, LiveTab, MatchCentrePage, PredictTab, ScorecardTab } from '../features/match-centre/MatchCentrePage.jsx';
 import { LoginPage } from '../features/auth/LoginPage.jsx';
 import { SignupPage } from '../features/auth/SignupPage.jsx';
 import { GuestOnly, RequireAuth, RequireRole } from '../features/auth/RouteGuards.jsx';
@@ -24,6 +24,7 @@ export const routes = [
         children: [
           { index: true, element: <LiveTab /> },
           { path: 'predict', element: <PredictTab /> },
+          { path: 'leaderboard', element: <LeaderboardTab /> },
           { path: 'scorecard', element: <ScorecardTab /> },
           { path: 'chat', element: <ChatTab /> },
           { path: 'info', element: <InfoTab /> },

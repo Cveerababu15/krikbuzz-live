@@ -29,11 +29,14 @@ import { isOverdue } from '../predictions/predictionRules.js';
 import { PredictionPanel } from '../predictions/PredictionPanel.jsx';
 import { MyPredictions } from '../predictions/MyPredictions.jsx';
 import { RoleNotice, SignInPrompt } from '../../components/SignInPrompt.jsx';
+import { useLeaderboard } from '../leaderboard/useLeaderboard.js';
+import { LeaderboardSection, LeaderboardTopTen } from '../leaderboard/LeaderboardView.jsx';
 
 // On large screens chat lives in the side column, so its tab is hidden there.
 const TABS = [
   { to: '', label: 'Live', end: true },
   { to: 'predict', label: 'Predict' },
+  { to: 'leaderboard', label: 'Leaderboard' },
   { to: 'scorecard', label: 'Scorecard' },
   { to: 'chat', label: 'Chat', smallScreensOnly: true },
   { to: 'info', label: 'Match info' },
@@ -104,6 +107,7 @@ export function MatchCentrePage() {
     cycle: state.cycle,
     hasOverduePending,
   });
+  const leaderboardFeature = useLeaderboard({ matchId, enabled: state.status === 'ready', connectionStatus: connection.status, completionKey });
 
   const scorecard = useMemo(() => deriveScorecard(summary, balls), [summary, balls]);
   const thisOver = useMemo(() => currentOverBalls(balls), [balls]);
@@ -124,7 +128,7 @@ export function MatchCentrePage() {
     );
   }
 
-  const outletContext = { state, summary, balls, liveFromSeq, scorecard, reload, commentary, retryCommentary, chatFeature, isLargeScreen, predictions, completionKey };
+  const outletContext = { state, summary, balls, liveFromSeq, scorecard, reload, commentary, retryCommentary, chatFeature, isLargeScreen, predictions, completionKey, leaderboardFeature };
 
   return (
     <div className="mx-auto w-full max-w-[90rem] px-4 pb-12 pt-4 sm:px-6 sm:pt-6">
@@ -234,7 +238,7 @@ export function ScorecardTab() {
 // Predict tab: the form and the fan's own predictions (fans only; anyone
 // can see why they can't predict).
 export function PredictTab() {
-  const { summary, balls, predictions } = useMatchOutlet();
+  const { summary, balls, predictions, leaderboardFeature } = useMatchOutlet();
   const { user, isFan } = useAuth();
   return (
     <div className="grid gap-6">
@@ -248,8 +252,14 @@ export function PredictTab() {
       ) : (
         <SignInPrompt action="predict how many runs an over will produce" />
       )}
+      <LeaderboardTopTen {...leaderboardFeature} />
     </div>
   );
+}
+
+export function LeaderboardTab() {
+  const { leaderboardFeature, predictions } = useMatchOutlet();
+  return <LeaderboardSection {...leaderboardFeature} myPredictions={predictions.mine.predictions} />;
 }
 
 // Chat tab (smaller screens). On large screens chat is already in the side
