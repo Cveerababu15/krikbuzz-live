@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { Link, NavLink, Outlet, useOutletContext, useParams } from 'react-router';
+import { Link, Navigate, NavLink, Outlet, useOutletContext, useParams } from 'react-router';
 import { useMatchCentre } from './useMatchCentre.js';
 import { deriveScorecard } from './scorecard.js';
 import { currentOverBalls, deriveScoreView } from './cricket.js';
@@ -19,10 +19,15 @@ import { cx } from '../../lib/cx.js';
 import { usePageTitle } from '../../hooks/usePageTitle.js';
 import { useCommentary } from '../commentary/useCommentary.js';
 import { CommentaryFeed } from '../commentary/CommentaryFeed.jsx';
+import { useChat } from '../chat/useChat.js';
+import { ChatPanel } from '../chat/ChatPanel.jsx';
+import { LARGE_SCREEN_QUERY, useMediaQuery } from '../../hooks/useMediaQuery.js';
 
+// On large screens chat lives in the side column, so its tab is hidden there.
 const TABS = [
   { to: '', label: 'Live', end: true },
   { to: 'scorecard', label: 'Scorecard' },
+  { to: 'chat', label: 'Chat', smallScreensOnly: true },
   { to: 'info', label: 'Match info' },
 ];
 
@@ -78,6 +83,8 @@ export function MatchCentrePage() {
     connectionStatus: connection.status,
     matchCycle: state.cycle,
   });
+  const chatFeature = useChat({ matchId, enabled: state.status === 'ready', subscribe, connectionStatus: connection.status });
+  const isLargeScreen = useMediaQuery(LARGE_SCREEN_QUERY);
 
   const scorecard = useMemo(() => deriveScorecard(summary, balls), [summary, balls]);
   const thisOver = useMemo(() => currentOverBalls(balls), [balls]);
@@ -98,7 +105,7 @@ export function MatchCentrePage() {
     );
   }
 
-  const outletContext = { state, summary, balls, liveFromSeq, scorecard, reload, commentary, retryCommentary };
+  const outletContext = { state, summary, balls, liveFromSeq, scorecard, reload, commentary, retryCommentary, chatFeature, isLargeScreen };
 
   return (
     <div className="mx-auto w-full max-w-[90rem] px-4 pb-12 pt-4 sm:px-6 sm:pt-6">
@@ -119,7 +126,7 @@ export function MatchCentrePage() {
         {summary.teamA} <span className="text-muted">vs</span> {summary.teamB}
       </h1>
 
-      <div className="mt-5 grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]">
+      <div className="mt-5 grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_24rem]">
         <div className="min-w-0">
           <Scorebug
             summary={summary}
@@ -132,7 +139,7 @@ export function MatchCentrePage() {
           <div className="sticky top-[3.6875rem] z-30 -mx-4 mt-5 border-b border-line bg-canvas px-4 sm:-mx-6 sm:px-6 lg:mx-0 lg:px-0">
             <div className="flex items-center justify-between gap-3">
               <nav aria-label="Match sections" className="scroll-x-hidden -mb-px flex min-w-0 overflow-x-auto">
-                {TABS.map((tab) => (
+                {TABS.filter((tab) => !(tab.smallScreensOnly && isLargeScreen)).map((tab) => (
                   <NavLink
                     key={tab.label}
                     to={tab.to}
@@ -158,16 +165,11 @@ export function MatchCentrePage() {
           </div>
         </div>
 
-        <aside className="hidden min-w-0 gap-5 lg:sticky lg:top-20 lg:grid" aria-label="Match snapshot">
-          <section className="grid gap-3">
-            <SectionHeading>Innings</SectionHeading>
-            <InningsSummary summary={summary} />
-          </section>
-          <section className="grid gap-3">
-            <SectionHeading>Match</SectionHeading>
-            <MatchInfo summary={summary} compact />
-          </section>
-        </aside>
+        {isLargeScreen ? (
+          <aside className="min-w-0 lg:sticky lg:top-20" aria-label="Fan chat">
+            <ChatPanel {...chatFeature} variant="rail" />
+          </aside>
+        ) : null}
       </div>
     </div>
   );
@@ -208,6 +210,14 @@ export function ScorecardTab() {
       <ScorecardView scorecard={scorecard} currentInnings={summary.currentInnings} onReload={reload} />
     </section>
   );
+}
+
+// Chat tab (smaller screens). On large screens chat is already in the side
+// column, so this route goes back to Live.
+export function ChatTab() {
+  const { chatFeature, isLargeScreen } = useMatchOutlet();
+  if (isLargeScreen) return <Navigate to=".." relative="path" replace />;
+  return <ChatPanel {...chatFeature} variant="tab" />;
 }
 
 export function InfoTab() {

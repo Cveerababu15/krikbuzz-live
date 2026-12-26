@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { describe, expect, it, vi } from 'vitest';
 import { createInningsBuilder, makeSummary } from '../../test/ballFactory.js';
@@ -54,7 +54,8 @@ describe('FeaturedMatch (dashboard)', () => {
 
     // A generous ceiling: the full suite starts many jsdom environments at once.
     expect(await screen.findByText('5/0', {}, { timeout: 5000 })).toBeInTheDocument();
-    expect(sockets).toHaveLength(1);
+    // The socket is created in an effect that can run just after the score renders.
+    await waitFor(() => expect(sockets).toHaveLength(1));
     expect(buses.length).toBeGreaterThan(0);
     expect(buses.every((bus) => bus.subscriberCount() === 0)).toBe(true);
     // A commentary message on the socket has nobody to go to and changes nothing.
