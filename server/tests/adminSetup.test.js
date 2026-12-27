@@ -4,6 +4,9 @@
 import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import bcrypt from 'bcrypt';
 import { startTestDatabase, stopTestDatabase } from './helpers/testDatabase.js';
@@ -15,6 +18,8 @@ const { createApp } = await import('../src/app.js');
 const { User } = await import('../src/models/User.js');
 const { inspectAdminSetup, setupAdmin, maskEmail } = await import('../src/services/adminSetupService.js');
 const { signupFan } = await import('../src/services/authService.js');
+const { ensureDemoMatch } = await import('../src/services/matchService.js');
+const { Match } = await import('../src/models/Match.js');
 
 const SCRIPT = fileURLToPath(new URL('../scripts/createAdmin.js', import.meta.url));
 const ADMIN = { name: 'Asha Admin', email: 'asha.admin@example.com', password: 'admin-pass-1' };
@@ -38,7 +43,7 @@ after(async () => {
 });
 
 beforeEach(async () => {
-  await User.deleteMany({});
+  await Promise.all([User.deleteMany({}), Match.deleteMany({})]);
 });
 
 async function login(email, password) {
@@ -50,11 +55,16 @@ async function login(email, password) {
   return { status: response.status, body: await response.json() };
 }
 
-// Runs the real script with only the given variables (plus PATH), never server/.env.
-function runScript(args = [], variables = {}) {
+// Runs the real script with only the given variables (plus PATH), in a fresh
+// directory: never the real server/.env. dotEnv, if given, is written there
+// as .env (the script only reads it to say where a setting came from).
+function runScript(args = [], variables = {}, { dotEnv } = {}) {
   const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, MONGODB_URI: databaseUri, ...variables };
+  const cwd = mkdtempSync(path.join(tmpdir(), 'create-admin-'));
+  if (dotEnv) writeFileSync(path.join(cwd, '.env'), dotEnv);
   return new Promise((resolve) => {
-    execFile(process.execPath, [SCRIPT, ...args], { env, timeout: 60000 }, (error, stdout, stderr) => {
+    execFile(process.execPath, [SCRIPT, ...args], { env, cwd, timeout: 60000 }, (error, stdout, stderr) => {
+      rmSync(cwd, { recursive: true, force: true });
       resolve({ code: error ? error.code : 0, output: stdout + stderr });
     });
   });
@@ -208,4 +218,48 @@ test('script: invalid input and a missing MONGODB_URI fail before connecting, wi
   assert.equal(unknown.code, 1);
   assert.match(unknown.output, /Unknown option --force/);
   assert.equal(await User.countDocuments(), 0);
+});
+
+// Regression: in Windows PowerShell `npm run create-admin -- --check` loses
+// the "--", so the script got no --check and created an admin with the
+// ADMIN_PASSWORD from server/.env. npm passes the flag on as npm_config_check.
+test('script: a --check that npm received (npm_config_check) stays read-only even with ADMIN_PASSWORD set', async () => {
+  const { code, output } = await runScript([], { ...scriptEnv(), npm_config_check: 'true' });
+  assert.equal(code, 0, output);
+  assert.match(output, /Mode: check \(read only\)/);
+  assert.match(output, /ADMIN_EMAIL asha\.admin@example\.com: not registered/);
+  assert.doesNotMatch(output, /Admin created/);
+  assert.equal(await User.countDocuments(), 0);
+});
+
+test('script: --promote-existing that npm received (npm_config_promote_existing) is honoured', async () => {
+  await signupFan({ name: 'Ravi Fan', email: 'ravi@example.com', password: 'fan-pass-1' });
+  const { code, output } = await runScript([], { ADMIN_EMAIL: 'ravi@example.com', npm_config_promote_existing: 'true' });
+  assert.equal(code, 0, output);
+  assert.match(output, /promoted from fan to admin/);
+});
+
+test('script: says where each setting came from (terminal or server/.env) without printing values', async () => {
+  const fromFile = await runScript(['--check'], scriptEnv(), { dotEnv: `ADMIN_PASSWORD=${ADMIN.password}\nADMIN_NAME=Someone Else\n` });
+  assert.equal(fromFile.code, 0, fromFile.output);
+  assert.match(fromFile.output, /ADMIN_PASSWORD from server\/\.env/);
+  assert.match(fromFile.output, /ADMIN_NAME from this terminal/); // the terminal value differs, so it wins
+  assert.match(fromFile.output, /MONGODB_URI from this terminal/);
+  assert.match(fromFile.output, /A new admin would get the ADMIN_PASSWORD shown above/);
+  assert.doesNotMatch(fromFile.output, new RegExp(ADMIN.password));
+  assert.ok(!fromFile.output.includes(databaseUri));
+
+  const terminalOnly = await runScript(['--check'], { ADMIN_EMAIL: ADMIN.email });
+  assert.match(terminalOnly.output, /ADMIN_PASSWORD from not set/);
+  assert.doesNotMatch(terminalOnly.output, /A new admin would get/);
+});
+
+test('script: --check identifies the database by its demo match, to compare with the live site', async () => {
+  const empty = await runScript(['--check'], {});
+  assert.match(empty.output, /No demo match in this database/);
+
+  await ensureDemoMatch();
+  const { code, output } = await runScript(['--check'], {});
+  assert.equal(code, 0, output);
+  assert.match(output, /Demo match here: scheduled, playthrough 1, lastSeq 0/);
 });

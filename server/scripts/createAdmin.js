@@ -5,20 +5,62 @@
 //   MONGODB_URI (required), ADMIN_EMAIL (required except with --check),
 //   ADMIN_PASSWORD and ADMIN_NAME (to create a new admin).
 //
-//   npm run create-admin -- --check                    read only: list admins, check ADMIN_EMAIL
+//   npm run admin:check                                read only: database, admins, ADMIN_EMAIL
 //   npm run create-admin                               create a new admin
 //   npm run create-admin -- --promote-existing         make the existing fan ADMIN_EMAIL an admin
 //                                                      (only the role changes)
 //   npm run create-admin -- --allow-additional-admin   create (or promote) even if an admin exists
 //
-// Passwords, tokens and the connection string are never printed.
+// Windows PowerShell drops the "--" before a flag, so npm receives the flag
+// itself and passes it on as npm_config_<flag>=true. Those are honoured too,
+// so `npm run create-admin -- --check` can never turn into a create.
+//
+// Passwords, tokens and the connection string are never printed: the output
+// says only where each setting came from (this terminal or server/.env).
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { parseEnv } from 'node:util';
 import { config } from '../src/config/env.js';
 import { connectDatabase, disconnectDatabase } from '../src/config/database.js';
 import { validateSignupBody } from '../src/validators/authValidators.js';
 import { ApiError } from '../src/utils/ApiError.js';
 import { inspectAdminSetup, maskEmail, setupAdmin } from '../src/services/adminSetupService.js';
+import { Match, DEMO_MATCH_PUBLIC_ID } from '../src/models/Match.js';
 
 const KNOWN_FLAGS = new Set(['--check', '--promote-existing', '--allow-additional-admin']);
+
+// Flags from the command line, plus the ones npm received when PowerShell
+// removed the "--" (npm sets npm_config_check=true for --check, and so on).
+function readFlags(argv = process.argv.slice(2), env = process.env) {
+  const flags = new Set(argv);
+  for (const flag of KNOWN_FLAGS) {
+    if (env[`npm_config_${flag.slice(2).replaceAll('-', '_')}`] === 'true') flags.add(flag);
+  }
+  return flags;
+}
+
+// Where a setting came from, without revealing it: server/.env (loaded by the
+// npm script, in the directory it runs from) or the terminal, whose values win.
+function settingSources(names) {
+  let fileValues = {};
+  try {
+    fileValues = parseEnv(readFileSync(path.resolve('.env'), 'utf8'));
+  } catch {
+    // No .env file: everything set came from the terminal.
+  }
+  return Object.fromEntries(
+    names.map((name) => {
+      if (!process.env[name]) return [name, 'not set'];
+      return [name, fileValues[name] === process.env[name] ? 'server/.env' : 'this terminal'];
+    }),
+  );
+}
+
+function printSources(names) {
+  const sources = settingSources(names);
+  console.log(`Settings: ${names.map((name) => `${name} from ${sources[name]}`).join(', ')}`);
+  return sources;
+}
 
 const REFUSALS = {
   emailIsFan: (result) =>
@@ -50,29 +92,38 @@ function readAccount(promoteExisting) {
 
 async function check() {
   const email = normalisedEmail();
+  // Which database this is: compare with the live site's /api/matches.
+  const demo = await Match.findOne({ publicId: DEMO_MATCH_PUBLIC_ID }, { status: 1, cycle: 1, lastSeq: 1 }).lean();
+  console.log(demo ? `Demo match here: ${demo.status}, playthrough ${demo.cycle}, lastSeq ${demo.lastSeq}` : 'No demo match in this database');
   const { admins, existingRole } = await inspectAdminSetup(email);
   console.log(`Admins: ${admins.length}`);
   for (const admin of admins) console.log(`  ${maskEmail(admin.email)} (created ${admin.createdAt?.toISOString?.() ?? 'unknown'})`);
   if (email) console.log(`ADMIN_EMAIL ${email}: ${existingRole ? `registered as ${existingRole}` : 'not registered'}`);
+  if (process.env.ADMIN_PASSWORD) console.log('A new admin would get the ADMIN_PASSWORD shown above as its password.');
   return true;
 }
 
 async function main() {
-  const flags = process.argv.slice(2);
-  const unknown = flags.filter((flag) => !KNOWN_FLAGS.has(flag));
+  const flags = readFlags();
+  const unknown = [...flags].filter((flag) => !KNOWN_FLAGS.has(flag));
   if (unknown.length > 0) throw new ApiError(400, `Unknown option ${unknown.join(', ')}`, [...KNOWN_FLAGS]);
   if (!config.mongodbUri) throw new ApiError(400, 'MONGODB_URI is not set');
 
-  const checkOnly = flags.includes('--check');
-  const promoteExisting = flags.includes('--promote-existing');
-  const allowAdditionalAdmin = flags.includes('--allow-additional-admin');
+  const checkOnly = flags.has('--check');
+  const promoteExisting = flags.has('--promote-existing');
+  const allowAdditionalAdmin = flags.has('--allow-additional-admin');
+  console.log(`Mode: ${checkOnly ? 'check (read only)' : promoteExisting ? 'promote an existing fan' : 'create a new admin'}`);
+  printSources(['MONGODB_URI', 'ADMIN_EMAIL', 'ADMIN_NAME', 'ADMIN_PASSWORD']);
   const account = checkOnly ? null : readAccount(promoteExisting); // validate before connecting
 
   await connectDatabase(config.mongodbUri);
   if (checkOnly) return check();
 
   const result = await setupAdmin(account, { promoteExisting, allowAdditionalAdmin });
-  if (result.outcome === 'created') console.log(`Admin created: ${result.email} (role: admin)`);
+  if (result.outcome === 'created') {
+    console.log(`Admin created: ${result.email} (role: admin)`);
+    console.log('Log in with the ADMIN_PASSWORD this run used (see "Settings" above for where it came from).');
+  }
   else if (result.outcome === 'promoted') console.log(`Admin ready: ${result.email} was promoted from fan to admin (name and password unchanged)`);
   else if (result.outcome === 'alreadyAdmin') console.log(`${result.email} is already an admin. Nothing was changed.`);
   else console.error(`Not done: ${REFUSALS[result.reason](result)}`);

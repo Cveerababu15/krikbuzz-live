@@ -131,16 +131,18 @@ Protected route (from later modules)
 
 | Command | Effect |
 |---|---|
-| `npm run create-admin -- --check` | Read only: lists the admins (emails masked) and says whether `ADMIN_EMAIL` is registered, and as what |
+| `npm run admin:check` (same as `create-admin -- --check`) | Read only: names the database and its demo match (playthrough and `lastSeq`, to compare with the live site's `/api/matches`), lists the admins (emails masked) and says whether `ADMIN_EMAIL` is registered, and as what |
 | `npm run create-admin` | Creates a new admin (bcrypt hash, `role: "admin"`) if `ADMIN_EMAIL` is not registered and no admin exists yet |
 | `npm run create-admin -- --promote-existing` | Makes the **fan** `ADMIN_EMAIL` an admin. Only the role changes: the fan keeps their name and password (`ADMIN_PASSWORD` is not used) |
 | `npm run create-admin -- --allow-additional-admin` | Allows a create or promote when another admin already exists |
+
+Every run first prints its mode and where each setting came from (`this terminal`, `server/.env` or `not set`), never the values. **Windows PowerShell removes the `--` before a flag**, so npm receives the flag itself; the script also honours it that way (`npm_config_check` and friends), so a check can never turn into a create. Use `npm run admin:check` to avoid the issue entirely.
 
 The script never overwrites an account. An email that is already an admin is left unchanged (its password is **not** reset); an existing fan is refused unless `--promote-existing` is given; a second admin is refused unless `--allow-additional-admin` is given. Refusals exit with code 1 and say what to do. Passwords, tokens and the connection string are never printed: the output names the database host and the admin's email only.
 
 After creating the admin, log in on the normal login page (or `POST /api/auth/login`); the response shows `role: "admin"` and the frontend shows the **Admin** link.
 
-**Production:** run the script from a local terminal with the production `MONGODB_URI` typed into a hidden prompt (`Read-Host -AsSecureString`), never committed or pasted into chat, and run `--check` first.
+**Production:** run the script from a local terminal with the production `MONGODB_URI` typed into a hidden prompt (`Read-Host -AsSecureString` with a plain label such as "Production MONGODB_URI"; the label is printed and saved in PowerShell history, so never put a secret in it), and run `npm run admin:check` first. Check that its demo match matches the live site, so you know it is the database Render uses. `server/.env` also supplies `ADMIN_*` values the terminal didn't set, and a new admin gets whichever `ADMIN_PASSWORD` the `Settings` line reports.
 
 ## Matches and scoring module (Module 3)
 
