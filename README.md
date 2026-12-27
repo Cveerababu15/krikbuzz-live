@@ -122,7 +122,7 @@ The demo simulator does **not** start locally unless `SIMULATOR_ENABLED=true` is
 | `NODE_ENV` | no | `development`, `production` or `test` |
 | `JWT_EXPIRES_IN` | no (`7d`) | Token lifetime |
 | `CLIENT_ORIGIN` | no (`http://localhost:5173`) | Comma-separated frontend origins allowed by CORS |
-| `ADMIN_NAME`, `ADMIN_EMAIL`, `ADMIN_PASSWORD` | for `npm run create-admin` | The only way to create an admin |
+| `ADMIN_NAME`, `ADMIN_EMAIL`, `ADMIN_PASSWORD` | for `npm run create-admin` | The only way to create an admin; it never overwrites an existing account (`-- --check` reports first). See [Creating the admin](docs/BACKEND_GUIDE.md#creating-the-admin) |
 | `GEMINI_API_KEY` | for AI features | Without it chat and Ask answer 503 and commentary uses templates |
 | `GEMINI_MODEL` | no (`gemini-3.5-flash-lite`) | Model with structured-output support |
 | `GEMINI_THINKING_LEVEL` | no | Optional lower-latency setting |

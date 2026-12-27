@@ -177,7 +177,7 @@ Every Batch 2 test uses a **fake AI** (`tests/helpers/fakeAi.js`), so the suite 
 | `aiLiveFlow.test.js` | 1 | End to end, wired like `server.js`: signup, WebSocket, prediction, chat broadcast; the simulator bowls while one ball's commentary writes fail and the **runtime sweeper recovers it**; every ball arrives once and in order **with exactly one commentary line**; notable lines come from the AI and the rest are templates; **the commentary feed has every seq**; the prediction is settled; **Ask returns the stored scoreboard**; after a simulated restart (a lost line and a stuck claim), **startup reconciliation leaves the feed complete** |
 | `liveGemini.test.js` | 6 (skipped in `npm test`) | Opt-in real Gemini calls through the real services: structured JSON; moderation allow and reject within 3 s; an AI commentary line for a FOUR within 4 s; Ask answer types and fact ids for 4 answerable and 4 refusable questions (opinion, toss, injection, prompt reveal); timeout; unknown model (404) and invalid key (400). Run with `RUN_LIVE_AI_TESTS=true` and `node --env-file=.env`. **Results 2026-12-26:** `gemini-3.6-flash` (first default) 3 of 6 (free-tier 5 requests a minute, 503 high demand, 15–60 s latency). `gemini-3.5-flash-lite`: 6 of 6 with the model overridden; then, as the default, 5 of 6 (one transient Gemini `503` "high demand" on an Ask call) and 6 of 6. See [AI_INTEGRATION.md](AI_INTEGRATION.md#live-verification-against-the-real-api-2026-12-26). |
 
-### `tests/auth.test.js` (21 tests)
+### `tests/auth.test.js` (20 tests)
 
 | Area | What is checked |
 |---|---|
@@ -185,9 +185,20 @@ Every Batch 2 test uses a **fake AI** (`tests/helpers/fakeAi.js`), so the suite 
 | Login | 200 with a token whose `sub` and `role` are correct; wrong password and unknown email give identical 401 bodies; missing password gives 400; `{ "$ne": null }` as email gives 400 |
 | requireAuth | no header, malformed token, token signed with another secret, expired token and deleted user all give 401; a valid token sets `req.user` |
 | requireAdmin | a fan gets 403; an admin gets through; an admin demoted in the database gets 403 even with an old token that still says "admin" |
-| createOrPromoteAdmin | promotes an existing fan without duplicating the account |
 
 The middleware is tested on a small test-only Express app, because no contest endpoint uses it yet.
+
+### `tests/adminSetup.test.js` (12 tests)
+
+The rules behind `npm run create-admin`, and the real script run as a child process against the in-memory database (without `server/.env`):
+
+| Area | What is checked |
+|---|---|
+| Create | a new admin gets a bcrypt hash (not the password) and `role: "admin"`, can log in as admin, and a wrong password gives 401 |
+| No overwrite | an email that is already an admin keeps its name and password when the script runs again with different values |
+| Fans | an existing fan is refused (role, name and password unchanged; the new password doesn't work); `--promote-existing` changes only the role, so the fan logs in with their own password as admin; promoting an unregistered email is refused |
+| Duplicates | a second admin is refused (and listed, masked) unless `--allow-additional-admin` is given |
+| Script | creates without `JWT_SECRET`; never prints the password or the connection string; `--check` is read only and masks emails; refusals exit 1 and explain the flag; a weak password, a missing `MONGODB_URI` and an unknown option fail before connecting |
 
 ### `tests/foundation.test.js` (9 tests)
 
@@ -249,7 +260,7 @@ The automated test now simulates the failure with a write that throws inside the
 - WebSocket connections and predictions against Atlas and through Render's proxy (`wss://`).
 - Prediction and delivery timing under load on Atlas: the workload figures above are from the in-memory database.
 - How long simulation stalls on Atlas after a connection drop in the middle of a delivery transaction (see above).
-- `npm run create-admin` against Atlas. Its logic (`createOrPromoteAdmin`) is covered by the tests above.
+- `npm run create-admin` against Atlas. The script and its rules are covered by `tests/adminSetup.test.js` (below).
 
 - **Gemini quota and model in production:** the live tests ran with the development key, which is on the free tier. Production needs a model and quota that fit chat, commentary and Ask (see [AI_INTEGRATION.md](AI_INTEGRATION.md#live-verification-against-the-real-api-2026-12-26)).
 - Chat, commentary and Ask the Match against Atlas and through Render.

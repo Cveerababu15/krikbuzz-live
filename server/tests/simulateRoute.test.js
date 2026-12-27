@@ -15,7 +15,7 @@ const { Ball } = await import('../src/models/Ball.js');
 const { User } = await import('../src/models/User.js');
 const { SimulatorLease } = await import('../src/models/SimulatorLease.js');
 const { createMatch, ensureDemoMatch } = await import('../src/services/matchService.js');
-const { createOrPromoteAdmin } = await import('../src/services/authService.js');
+const { createAdminUser } = await import('../src/services/authService.js');
 const { simulationManager } = await import('../src/simulator/simulationManager.js');
 
 let httpServer;
@@ -33,7 +33,7 @@ before(async () => {
   });
   baseUrl = `http://127.0.0.1:${httpServer.address().port}`;
 
-  await createOrPromoteAdmin({ name: 'Admin', email: 'admin@example.com', password: 'adminpass1' });
+  await createAdminUser({ name: 'Admin', email: 'admin@example.com', password: 'adminpass1' });
   adminToken = (await postJson('/api/auth/login', { email: 'admin@example.com', password: 'adminpass1' })).body.token;
   fanToken = (await postJson('/api/auth/signup', { name: 'Fan', email: 'fan@example.com', password: 'fanpass1' })).body.token;
 });

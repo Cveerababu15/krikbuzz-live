@@ -18,7 +18,7 @@ const { createApp } = await import('../src/app.js');
 const { User } = await import('../src/models/User.js');
 const { requireAuth, requireAdmin } = await import('../src/middleware/authMiddleware.js');
 const { errorHandler } = await import('../src/middleware/errorHandler.js');
-const { createOrPromoteAdmin } = await import('../src/services/authService.js');
+const { createAdminUser } = await import('../src/services/authService.js');
 
 let memoryMongo;
 let apiServer;
@@ -253,7 +253,7 @@ test('requireAdmin: a fan gets 403', async () => {
 });
 
 test('requireAdmin: an admin gets through', async () => {
-  await createOrPromoteAdmin({ name: 'Boss', email: 'admin@example.com', password: 'adminpass1' });
+  await createAdminUser({ name: 'Boss', email: 'admin@example.com', password: 'adminpass1' });
   const { body: loginBody } = await postJson('/api/auth/login', {
     email: 'admin@example.com',
     password: 'adminpass1',
@@ -265,7 +265,7 @@ test('requireAdmin: an admin gets through', async () => {
 });
 
 test('requireAdmin: the role comes from the database, so a demoted admin loses access', async () => {
-  await createOrPromoteAdmin({ name: 'Boss', email: 'admin@example.com', password: 'adminpass1' });
+  await createAdminUser({ name: 'Boss', email: 'admin@example.com', password: 'adminpass1' });
   const { body: loginBody } = await postJson('/api/auth/login', {
     email: 'admin@example.com',
     password: 'adminpass1',
@@ -276,13 +276,4 @@ test('requireAdmin: the role comes from the database, so a demoted admin loses a
   // The token still says role "admin", but the database now says "fan".
   const { status } = await getWithToken('/admin-area', loginBody.token);
   assert.equal(status, 403);
-});
-
-test('createOrPromoteAdmin promotes an existing fan without creating a duplicate', async () => {
-  await postJson('/api/auth/signup', validFan);
-  await createOrPromoteAdmin({ name: 'Asha Admin', email: validFan.email, password: 'newpass123' });
-
-  assert.equal(await User.countDocuments(), 1);
-  const promotedUser = await User.findOne({ email: validFan.email });
-  assert.equal(promotedUser.role, 'admin');
 });

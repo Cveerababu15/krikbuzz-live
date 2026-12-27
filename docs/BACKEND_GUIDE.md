@@ -31,7 +31,7 @@
 | `npm run dev` | Starts the server and restarts it when files change (`node --watch`) |
 | `npm start` | Starts the server (used by Render) |
 | `npm test` | Runs every `tests/**/*.test.js` file with Node's built-in test runner |
-| `npm run create-admin` | Creates the admin from `ADMIN_*` env vars, or promotes an existing account to admin |
+| `npm run create-admin` | Creates the first admin from `ADMIN_*` env vars. Never changes an existing account unless told to (see [Creating the admin](#creating-the-admin)); `-- --check` only reports |
 
 ## Files in the foundation module
 
@@ -111,7 +111,8 @@ Protected route (from later modules)
 |---|---|---|
 | `src/models/User.js` | Model | Schema: `name`, `email` (unique, lowercase), `passwordHash` (`select: false`), `role` (`fan`/`admin`, default `fan`), timestamps. `toJSON` outputs `id` and removes `_id`, `__v` and `passwordHash`. |
 | `src/validators/authValidators.js` | Validation | `validateSignupBody` and `validateLoginBody` check types and formats, throw `ApiError(400, 'Validation failed', details[])`, and return cleaned values (trimmed, lowercased email). Unknown fields such as `role` are dropped. |
-| `src/services/authService.js` | Service | `signupFan`, `loginUser`, `createAuthToken`, `verifyAuthToken`, `createOrPromoteAdmin`. The only file that uses bcrypt and jsonwebtoken. |
+| `src/services/authService.js` | Service | `signupFan`, `loginUser`, `createAuthToken`, `verifyAuthToken`, `createAdminUser` (insert only). The only file that uses bcrypt and jsonwebtoken. |
+| `src/services/adminSetupService.js` | Service | `inspectAdminSetup` (read only) and `setupAdmin`: the rules behind `create-admin` (see below). |
 | `src/controllers/authController.js` | Controller | `signup` (201) and `login` (200): validate, call the service, send `{ token, user }`. |
 | `src/routes/authRoutes.js` | Route | `POST /signup`, `POST /login`, mounted at `/api/auth` in `app.js`. |
 | `src/middleware/authMiddleware.js` | Middleware | `requireAuth` (401) and `requireAdmin` (403). |
@@ -126,11 +127,20 @@ Protected route (from later modules)
 
 ### Creating the admin
 
-1. Set `ADMIN_EMAIL` and `ADMIN_PASSWORD` (and optionally `ADMIN_NAME`) in `server/.env`.
-2. Run `npm run create-admin`.
-3. Log in through `POST /api/auth/login` as usual. The response shows `role: "admin"`.
+`npm run create-admin` (`scripts/createAdmin.js`) is the only way to get an admin; there is no HTTP route for it. It reads `MONGODB_URI` and `ADMIN_EMAIL`, plus `ADMIN_PASSWORD` and `ADMIN_NAME` to create an account. `JWT_SECRET` is not needed. Variables set in the terminal take precedence over `server/.env`, which the npm script also loads.
 
-Running the script again with the same email resets that account's password and keeps it as admin.
+| Command | Effect |
+|---|---|
+| `npm run create-admin -- --check` | Read only: lists the admins (emails masked) and says whether `ADMIN_EMAIL` is registered, and as what |
+| `npm run create-admin` | Creates a new admin (bcrypt hash, `role: "admin"`) if `ADMIN_EMAIL` is not registered and no admin exists yet |
+| `npm run create-admin -- --promote-existing` | Makes the **fan** `ADMIN_EMAIL` an admin. Only the role changes: the fan keeps their name and password (`ADMIN_PASSWORD` is not used) |
+| `npm run create-admin -- --allow-additional-admin` | Allows a create or promote when another admin already exists |
+
+The script never overwrites an account. An email that is already an admin is left unchanged (its password is **not** reset); an existing fan is refused unless `--promote-existing` is given; a second admin is refused unless `--allow-additional-admin` is given. Refusals exit with code 1 and say what to do. Passwords, tokens and the connection string are never printed: the output names the database host and the admin's email only.
+
+After creating the admin, log in on the normal login page (or `POST /api/auth/login`); the response shows `role: "admin"` and the frontend shows the **Admin** link.
+
+**Production:** run the script from a local terminal with the production `MONGODB_URI` typed into a hidden prompt (`Read-Host -AsSecureString`), never committed or pasted into chat, and run `--check` first.
 
 ## Matches and scoring module (Module 3)
 

@@ -59,12 +59,11 @@ export async function loginUser({ email, password }) {
   return { token: createAuthToken(user), user };
 }
 
-// Only called by scripts/createAdmin.js; deliberately not exposed through any route.
-export async function createOrPromoteAdmin({ name, email, password }) {
+// Inserts a new admin; never updates an existing account (the unique email
+// index makes a clash throw 11000). Only used by the admin setup service
+// behind scripts/createAdmin.js, and by tests; deliberately not exposed
+// through any route.
+export async function createAdminUser({ name, email, password }) {
   const passwordHash = await bcrypt.hash(password, BCRYPT_SALT_ROUNDS);
-  return User.findOneAndUpdate(
-    { email },
-    { name, email, passwordHash, role: 'admin' },
-    { upsert: true, returnDocument: 'after', runValidators: true, setDefaultsOnInsert: true }
-  );
+  return User.create({ name, email, passwordHash, role: 'admin' });
 }
