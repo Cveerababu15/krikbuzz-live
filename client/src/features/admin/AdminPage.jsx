@@ -90,7 +90,7 @@ function MatchesCard({ overview, actions, simulate, now }) {
               </Button>
             </div>
             {actions.results[match.id] ? (
-              <Notice tone={actions.results[match.id].tone} role="status">
+              <Notice tone={actions.results[match.id].tone} role={actions.results[match.id].tone === 'error' ? 'alert' : 'status'}>
                 {actions.results[match.id].text}
               </Notice>
             ) : null}
