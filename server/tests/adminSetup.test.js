@@ -263,6 +263,8 @@ test('script: --check identifies the database by its demo match, to compare with
   const { code, output } = await runScript(['--check'], {});
   assert.equal(code, 0, output);
   assert.match(output, /Demo match here: scheduled, playthrough 1, lastSeq 0/);
+  assert.match(output, /Storage: data [\d.]+ MB, indexes [\d.]+ MB, on disk [\d.]+ MB/);
+  assert.match(output, /Documents: balls 0, commentaries 0, chatmessages 0, predictions 0, users 0/);
 });
 
 test('resetAdminPassword only resets an existing admin', async () => {

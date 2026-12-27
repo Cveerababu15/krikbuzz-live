@@ -23,6 +23,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseEnv } from 'node:util';
+import mongoose from 'mongoose';
 import { config } from '../src/config/env.js';
 import { connectDatabase, disconnectDatabase } from '../src/config/database.js';
 import { validateNewPassword, validateSignupBody } from '../src/validators/authValidators.js';
@@ -161,11 +162,26 @@ function readAccount(promoteExisting) {
   });
 }
 
+// Read only: how much the database holds (Atlas applies its own quota to
+// these figures; check the Atlas dashboard for the plan's limit).
+const MB = (bytes) => `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+async function printStorage() {
+  const db = mongoose.connection.db;
+  const stats = await db.command({ dbStats: 1 });
+  console.log(`Storage: data ${MB(stats.dataSize)}, indexes ${MB(stats.indexSize)}, on disk ${MB(stats.storageSize + stats.indexSize)}`);
+  const counts = [];
+  for (const name of ['balls', 'commentaries', 'chatmessages', 'predictions', 'users', 'ratelimits', 'overgates']) {
+    counts.push(`${name} ${await db.collection(name).estimatedDocumentCount()}`);
+  }
+  console.log(`Documents: ${counts.join(', ')}`);
+}
+
 async function check() {
   const email = normalisedEmail();
   // Which database this is: compare with the live site's /api/matches.
   const demo = await Match.findOne({ publicId: DEMO_MATCH_PUBLIC_ID }, { status: 1, cycle: 1, lastSeq: 1 }).lean();
   console.log(demo ? `Demo match here: ${demo.status}, playthrough ${demo.cycle}, lastSeq ${demo.lastSeq}` : 'No demo match in this database');
+  await printStorage();
   const { admins, existingRole } = await inspectAdminSetup(email);
   console.log(`Admins: ${admins.length}`);
   for (const admin of admins) console.log(`  ${maskEmail(admin.email)} (created ${admin.createdAt?.toISOString?.() ?? 'unknown'})`);
