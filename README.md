@@ -10,19 +10,50 @@ The project has two parts: an Express + MongoDB backend in `server/` (REST API, 
 
 | Module | Status |
 |---|---|
-| 1. Backend foundation (config, Express app, MongoDB connection, error handling, health check) | Done and tested |
-| 2. Authentication and roles (fan, admin) | Done and tested (Atlas connection verified; signup and login not yet run against Atlas) |
-| 3. Match/ball models and scoring engine | Done and tested (deliveries recorded on Atlas by the simulator) |
-| 4. Match REST APIs (`GET /api/matches`, `GET /api/matches/:id/balls`) | Done and tested (also smoke-tested against Atlas) |
-| 5. Live ball simulator (`demo` loops, one ball every 2.5 s, fenced lease, admin `POST /api/matches/:id/simulate`) | Done and tested (also run against Atlas) |
-| 6. WebSocket `/ws` with `since` replay and live balls | Done and tested (in-memory database; replay also seen through Render's `wss://` on 2026-12-26) |
-| 7. Predictions and leaderboard (strict over locking, settlement, startup reconciliation) | Done and tested (in-memory database; not yet run against Atlas) |
-| 8. Fan chat with rate limit and AI moderation | Done and tested (in-memory database, fake AI; opt-in live Gemini tests passed with a real key) |
-| 9. AI commentary and Ask the Match (Gemini) | Done and tested (in-memory database, fake AI; opt-in live Gemini tests passed with a real key) |
-| 10. React frontend, Batch 1 (foundation, themes, auth, dashboard, live match centre, WebSocket live updates) | Done and tested (unit and component tests; live updates and recovery checked in a browser against a local backend) |
-| 10. React frontend, Batch 2 (live event foundation, AI commentary, fan chat, predictions, leaderboard, Ask the Match, admin dashboard) | Done and tested (unit, component and integration tests; a browser walkthrough against local backends with a mocked AI and with no key; no live Gemini calls) |
-| 10. Batch 3 (production stabilisation: safe admin tooling, CI, production verification, docs) | In progress |
-| 11. Deployment | Backend on Render, frontend on Vercel, database on MongoDB Atlas; simulator running in production (verified 2026-12-27) |
+| 1. Backend foundation (config, Express app, MongoDB connection, error handling, health check) | Done; `/health` and `/api/health` verified in production |
+| 2. Authentication and roles (fan, admin) | Done; **verified in production** (fan signup and session, admin login, 401 without a token, 403 for a fan on admin endpoints) |
+| 3. Match/ball models and scoring engine | Done; **verified in production** (every stored delivery re-checked: contiguous seqs, scores, overs, extras and legality add up) |
+| 4. Match REST APIs | Done; **verified in production** |
+| 5. Live ball simulator (`demo` loops, one ball every 2.5 s, fenced lease, admin `POST /api/matches/:id/simulate`) | Done; **verified in production** (continuous delivery; resumes within seconds of a restart) |
+| 6. WebSocket `/ws` with `since` replay and live balls | Done; **verified in production** (`wss://` replay of missed balls, then live balls; no duplicates) |
+| 7. Predictions and leaderboard (strict over locking, settlement, startup reconciliation) | Done; **verified in production** (a prediction locked at the over's first delivery, scored automatically, and shown on the leaderboard) |
+| 8. Fan chat with rate limit and AI moderation | Done and tested in production (messages delivered live, blocklist rejection, 5-per-10 s rate limit). **Moderation depends on Gemini quota**: while the quota is exhausted, posting fails closed with a "moderation unavailable" message |
+| 9. AI commentary and Ask the Match (Gemini) | Implemented and tested (automated tests with a mocked AI; opt-in live Gemini tests passed with a real key). **In production, AI commentary is currently disabled** (`COMMENTARY_AI_ENABLED=false`, template commentary only), and **Ask the Match has not yet returned a successful production answer** because the Gemini quota was exhausted |
+| 10. React frontend, Batch 1 (foundation, themes, auth, dashboard, live match centre, WebSocket live updates) | Complete |
+| 10. React frontend, Batch 2 (live event foundation, AI commentary, fan chat, predictions, leaderboard, Ask the Match, admin dashboard) | Complete |
+| 10. Batch 3 (production stabilisation: safe admin tooling, CI, production verification, docs) | Complete and merged (PR #12) |
+| 11. Deployment | Frontend on Vercel and backend on Render (free instance, which sleeps when idle), database on MongoDB Atlas |
+
+## Test login
+
+- **Fan:** create an account on the public sign-up page (https://krikbuzz-live-flame-three.vercel.app/signup). Every public sign-up is a fan; a `role` sent in the request is ignored.
+- **Admin:** admin credentials are provided privately to evaluators if needed. Admin accounts can only be created from a server-side script (`npm run create-admin`), never through the website or API.
+- **Never publish** admin passwords, JWTs, connection strings or other private credentials (in issues, pull requests, screenshots or chat).
+
+Role restrictions (enforced by the server on every request; the frontend guards are only convenience):
+
+| Action | Visitor (signed out) | Fan | Admin |
+|---|---|---|---|
+| Follow matches, scores, commentary, chat history, leaderboard | ✓ | ✓ | ✓ |
+| Post in fan chat, make predictions, see own predictions | – (401) | ✓ | – (403) |
+| Ask the Match | – (401) | ✓ | ✓ |
+| Admin dashboard and `POST /api/matches/:id/simulate` | – (401) | – (403, "Access denied" page) | ✓ |
+
+## AI usage log
+
+**In the product (Gemini API, model set by `GEMINI_MODEL`):**
+
+| Feature | What the AI does | What it never does |
+|---|---|---|
+| Chat moderation | Classifies each fan message as allowed or rejected, after a fixed blocklist. If the AI is unavailable, posting fails closed | Write or edit messages |
+| Commentary | Writes one line for selected notable balls only (wickets, fours and sixes off the bat, and the ball that ends an innings or the match). Every other ball, and any AI failure, uses a deterministic template. AI lines are labelled **AI** in the UI and rejected if they contain a number that isn't in the ball's facts | Decide runs, wickets or any score |
+| Ask the Match | Chooses an answer type and the IDs of stored match facts | Write the answer: the **server builds every answer from stored match facts** and checks the chosen facts first; unsupported questions get a refusal with a reason |
+
+- **Scores are never AI-generated.** Runs, wickets, overs, extras, results and prediction points come from the deterministic scoring engine and the stored deliveries.
+- **Current production state:** AI commentary is **disabled** (`COMMENTARY_AI_ENABLED=false`) to preserve the Gemini quota, so production commentary is template-only. Ask the Match and chat moderation have been **affected by Gemini quota exhaustion** (both answer 503 while the quota is exhausted).
+- Automated tests use a fake AI; the opt-in live Gemini tests are skipped unless explicitly enabled. Details: [docs/AI_INTEGRATION.md](docs/AI_INTEGRATION.md).
+
+**During development:** an AI coding assistant (Claude Code) was used to help design, write and review code, tests and documentation, to run the local test suites, and to run checks against the deployed application. The developer directed the work, reviewed and approved each change, and made the account, credential and deployment decisions.
 
 ## Architecture
 

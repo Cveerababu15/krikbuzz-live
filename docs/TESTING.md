@@ -34,7 +34,7 @@ The MongoDB version is pinned to **7.0.14** in `server/package.json` (`config.mo
 
 ## Current coverage
 
-**Latest run (2026-12-26, after `GET /predictions/me` and its review tests): 413 tests, 407 passed, 0 failed, 6 skipped (the opt-in live Gemini tests), Node 22.15.0.** Before the review tests: 410 tests, 404 passed, 6 skipped. Before the endpoint (after B1): 397 tests, 391 passed, 6 skipped.
+**Latest run (2026-12-27, merged `main` at `3ad366f`): 437 tests, 431 passed, 0 failed, 6 skipped (the opt-in live Gemini tests), Node 22.15.0.** CI on `3ad366f`: passed. Earlier: 413 tests, 407 passed, 6 skipped (2026-12-26, after `GET /predictions/me` and its review tests); 410 tests, 404 passed, 6 skipped before the review tests. Before the endpoint (after B1): 397 tests, 391 passed, 6 skipped.
 
 **Earlier results, before B1:**
 - **Batch 2 final run** (default model `gemini-3.5-flash-lite`): 380 tests, 374 passed, 0 failed, 6 skipped.
@@ -278,7 +278,7 @@ npm test
 npm run lint
 ```
 
-**Latest run (2026-12-26, all of Batch 2): 35 files, 373 tests, 373 passed, 0 failed** (two full runs in a row, plus one after every milestone). ESLint: no problems. `npm run build`: succeeds (JS 510 KB, 159 KB gzipped; Vite's 500 KB chunk warning, see the frontend guide). Earlier: 243 tests after F7 and the over-number fix, 191 before Batch 2, 178 before the PR #8 review.
+**Latest run (2026-12-27, merged `main` at `3ad366f`): 35 files, 377 tests, 377 passed, 0 failed. ESLint: passed.** CI on `3ad366f` (tests, lint and production build): passed. Earlier: 373 tests, 373 passed (2026-12-26, all of Batch 2; two full runs in a row, plus one after every milestone). ESLint: no problems. `npm run build`: succeeds (JS 510 KB, 159 KB gzipped; Vite's 500 KB chunk warning, see the frontend guide). Earlier: 243 tests after F7 and the over-number fix, 191 before Batch 2, 178 before the PR #8 review.
 
 | File | Tests | What is checked |
 |---|---|---|
@@ -396,7 +396,7 @@ Against a **local backend** (the real `server.js` on an in-memory replica set, s
 | Backend tests (`server/`) | `npm ci`, `npm test` (in-memory MongoDB 7.0.14, binary cached; fake AI; the 6 live Gemini tests skip without `RUN_LIVE_AI_TESTS`/`GEMINI_API_KEY`) |
 | Frontend (`client/`) | `npm ci`, `npm test`, `npm run lint`, `npm run build` (with the public production URLs) |
 
-The workflow first runs on GitHub when the branch is pushed; locally the same commands pass (see the latest runs above).
+First run: on pull request #12 (`f2fc4fb`) and on the merge into `main` (`3ad366f`); both passed (backend job about 1.5 min, frontend job about 30 s).
 
 ## Production checks (2026-12-27, read only unless stated)
 
