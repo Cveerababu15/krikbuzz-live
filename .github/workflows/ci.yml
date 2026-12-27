@@ -1,0 +1,67 @@
+# Runs the backend and frontend checks on every pull request and on main.
+# No secrets are used: the backend tests start an in-memory MongoDB and fake
+# the AI, and the live Gemini tests skip themselves without RUN_LIVE_AI_TESTS
+# and GEMINI_API_KEY.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  server:
+    name: Backend tests
+    # 22.04: mongodb-memory-server has MongoDB 7.0.14 builds for it.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: server
+    env:
+      RUN_LIVE_AI_TESTS: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - name: Cache the MongoDB binary used by the tests
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/mongodb-binaries
+          key: mongodb-binaries-7.0.14-${{ runner.os }}
+      - run: npm ci
+      - run: npm test
+
+  client:
+    name: Frontend tests, lint and build
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: client
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run lint
+      - name: Production build
+        run: npm run build
+        env:
+          # Public URLs (not secrets), the same values the Vercel project uses.
+          VITE_API_BASE_URL: https://krikbuzz-live-bnul.onrender.com/api
+          VITE_WS_BASE_URL: wss://krikbuzz-live-bnul.onrender.com/ws
