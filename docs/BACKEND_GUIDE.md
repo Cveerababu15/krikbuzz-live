@@ -135,6 +135,7 @@ Protected route (from later modules)
 | `npm run create-admin` | Creates a new admin (bcrypt hash, `role: "admin"`) if `ADMIN_EMAIL` is not registered and no admin exists yet |
 | `npm run create-admin -- --promote-existing` | Makes the **fan** `ADMIN_EMAIL` an admin. Only the role changes: the fan keeps their name and password (`ADMIN_PASSWORD` is not used) |
 | `npm run create-admin -- --allow-additional-admin` | Allows a create or promote when another admin already exists |
+| `npm run admin:reset-password` | Sets a new password for the **existing admin** `ADMIN_EMAIL`. It first prints the database's demo match and the account's role, refuses a fan or an unknown email, then asks for the new password twice at a hidden prompt (nothing is echoed or logged; `ADMIN_PASSWORD` is ignored). Same length rules as signup, bcrypt cost 10. Never creates or promotes; tokens already issued stay valid until they expire |
 
 Every run first prints its mode and where each setting came from (`this terminal`, `server/.env` or `not set`), never the values. **Windows PowerShell removes the `--` before a flag**, so npm receives the flag itself; the script also honours it that way (`npm_config_check` and friends), so a check can never turn into a create. Use `npm run admin:check` to avoid the issue entirely.
 

@@ -10,6 +10,9 @@
 //   npm run create-admin -- --promote-existing         make the existing fan ADMIN_EMAIL an admin
 //                                                      (only the role changes)
 //   npm run create-admin -- --allow-additional-admin   create (or promote) even if an admin exists
+//   npm run admin:reset-password                       new password for the existing admin ADMIN_EMAIL,
+//                                                      typed twice at a hidden prompt (ADMIN_PASSWORD
+//                                                      is ignored); never creates or promotes
 //
 // Windows PowerShell drops the "--" before a flag, so npm receives the flag
 // itself and passes it on as npm_config_<flag>=true. Those are honoured too,
@@ -22,12 +25,12 @@ import path from 'node:path';
 import { parseEnv } from 'node:util';
 import { config } from '../src/config/env.js';
 import { connectDatabase, disconnectDatabase } from '../src/config/database.js';
-import { validateSignupBody } from '../src/validators/authValidators.js';
+import { validateNewPassword, validateSignupBody } from '../src/validators/authValidators.js';
 import { ApiError } from '../src/utils/ApiError.js';
-import { inspectAdminSetup, maskEmail, setupAdmin } from '../src/services/adminSetupService.js';
+import { inspectAdminSetup, maskEmail, resetAdminPassword, setupAdmin } from '../src/services/adminSetupService.js';
 import { Match, DEMO_MATCH_PUBLIC_ID } from '../src/models/Match.js';
 
-const KNOWN_FLAGS = new Set(['--check', '--promote-existing', '--allow-additional-admin']);
+const KNOWN_FLAGS = new Set(['--check', '--promote-existing', '--allow-additional-admin', '--reset-password']);
 
 // Flags from the command line, plus the ones npm received when PowerShell
 // removed the "--" (npm sets npm_config_check=true for --check, and so on).
@@ -71,7 +74,75 @@ const REFUSALS = {
     'Log in with that account, or run again with --allow-additional-admin to add another.',
   emailNotRegistered: (result) => `${result.email} is not registered, so there is no fan to promote. Nothing was changed.`,
   changedMeanwhile: (result) => `${result.email} changed while the script was running. Nothing was changed; run it again.`,
+  resetNotAdmin: (result) => `${result.email} is a fan, not an admin. Only an admin's password can be reset here. Nothing was changed.`,
+  passwordsDiffer: () => 'The two passwords did not match. Nothing was changed.',
 };
+
+// Reads lines typed at a hidden prompt: nothing is echoed. When stdin is not
+// a terminal (tests, or input piped in), the next line of stdin is used.
+let pipedLines = null;
+async function promptHidden(question) {
+  if (!process.stdin.isTTY) {
+    if (!pipedLines) {
+      let text = '';
+      for await (const chunk of process.stdin) text += chunk;
+      pipedLines = text.split(/\r?\n/);
+    }
+    return pipedLines.shift() ?? '';
+  }
+  process.stdout.write(question);
+  return new Promise((resolve, reject) => {
+    const { stdin } = process;
+    let value = '';
+    const finish = (error) => {
+      stdin.setRawMode(false);
+      stdin.pause();
+      stdin.off('data', onData);
+      process.stdout.write('\n');
+      if (error) reject(error);
+      else resolve(value);
+    };
+    const onData = (chunk) => {
+      for (const character of chunk) {
+        if (character === '\n' && value === '') continue; // the rest of a pasted "\r\n"
+        if (character === '\r' || character === '\n') return finish();
+        if (character === '\u0003') return finish(new ApiError(400, 'Cancelled'));
+        if (character === '\u007f' || character === '\b') value = value.slice(0, -1);
+        else value += character;
+      }
+    };
+    stdin.setEncoding('utf8');
+    stdin.setRawMode(true);
+    stdin.resume();
+    stdin.on('data', onData);
+  });
+}
+
+async function resetPassword(email) {
+  // Identity first: which database (compare with the live site) and which account.
+  const demo = await Match.findOne({ publicId: DEMO_MATCH_PUBLIC_ID }, { status: 1, cycle: 1, lastSeq: 1 }).lean();
+  console.log(demo ? `Demo match here: ${demo.status}, playthrough ${demo.cycle}, lastSeq ${demo.lastSeq}` : 'No demo match in this database');
+  const { existingRole } = await inspectAdminSetup(email);
+  console.log(`ADMIN_EMAIL ${email}: ${existingRole ? `registered as ${existingRole}` : 'not registered'}`);
+  if (existingRole !== 'admin') {
+    console.error(`Not done: ${REFUSALS[existingRole === 'fan' ? 'resetNotAdmin' : 'emailNotRegistered']({ email })}`);
+    return false;
+  }
+
+  const password = validateNewPassword(await promptHidden('New admin password (hidden): '));
+  const confirmation = await promptHidden('Type it again (hidden): ');
+  if (password !== confirmation) {
+    console.error(`Not done: ${REFUSALS.passwordsDiffer()}`);
+    return false;
+  }
+  const result = await resetAdminPassword(email, password);
+  if (result.outcome !== 'passwordReset') {
+    console.error(`Not done: ${REFUSALS[result.reason](result)}`);
+    return false;
+  }
+  console.log(`Password reset for admin ${email}. Log in with the new password; nothing else changed.`);
+  return true;
+}
 
 function normalisedEmail() {
   return (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
@@ -112,6 +183,20 @@ async function main() {
   const checkOnly = flags.has('--check');
   const promoteExisting = flags.has('--promote-existing');
   const allowAdditionalAdmin = flags.has('--allow-additional-admin');
+  const reset = flags.has('--reset-password');
+  if (reset && (checkOnly || promoteExisting || allowAdditionalAdmin)) {
+    throw new ApiError(400, '--reset-password cannot be combined with other options');
+  }
+
+  if (reset) {
+    console.log('Mode: reset an existing admin password (ADMIN_PASSWORD is ignored)');
+    printSources(['MONGODB_URI', 'ADMIN_EMAIL']);
+    const email = normalisedEmail();
+    if (!email) throw new ApiError(400, 'Validation failed', ['ADMIN_EMAIL is required']);
+    await connectDatabase(config.mongodbUri);
+    return resetPassword(email);
+  }
+
   console.log(`Mode: ${checkOnly ? 'check (read only)' : promoteExisting ? 'promote an existing fan' : 'create a new admin'}`);
   printSources(['MONGODB_URI', 'ADMIN_EMAIL', 'ADMIN_NAME', 'ADMIN_PASSWORD']);
   const account = checkOnly ? null : readAccount(promoteExisting); // validate before connecting
@@ -136,7 +221,7 @@ main()
   })
   .catch((error) => {
     const details = error.details ? ` (${error.details.join(', ')})` : '';
-    console.error(`Could not create admin: ${error.message}${details}`);
+    console.error(`Not done: ${error.message}${details}`);
     process.exitCode = 1;
   })
   .finally(() => disconnectDatabase());

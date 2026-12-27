@@ -16,7 +16,7 @@ process.env.JWT_EXPIRES_IN = '1h';
 
 const { createApp } = await import('../src/app.js');
 const { User } = await import('../src/models/User.js');
-const { inspectAdminSetup, setupAdmin, maskEmail } = await import('../src/services/adminSetupService.js');
+const { inspectAdminSetup, setupAdmin, maskEmail, resetAdminPassword } = await import('../src/services/adminSetupService.js');
 const { signupFan } = await import('../src/services/authService.js');
 const { ensureDemoMatch } = await import('../src/services/matchService.js');
 const { Match } = await import('../src/models/Match.js');
@@ -58,15 +58,16 @@ async function login(email, password) {
 // Runs the real script with only the given variables (plus PATH), in a fresh
 // directory: never the real server/.env. dotEnv, if given, is written there
 // as .env (the script only reads it to say where a setting came from).
-function runScript(args = [], variables = {}, { dotEnv } = {}) {
+function runScript(args = [], variables = {}, { dotEnv, input = '' } = {}) {
   const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, MONGODB_URI: databaseUri, ...variables };
   const cwd = mkdtempSync(path.join(tmpdir(), 'create-admin-'));
   if (dotEnv) writeFileSync(path.join(cwd, '.env'), dotEnv);
   return new Promise((resolve) => {
-    execFile(process.execPath, [SCRIPT, ...args], { env, cwd, timeout: 60000 }, (error, stdout, stderr) => {
+    const child = execFile(process.execPath, [SCRIPT, ...args], { env, cwd, timeout: 60000 }, (error, stdout, stderr) => {
       rmSync(cwd, { recursive: true, force: true });
       resolve({ code: error ? error.code : 0, output: stdout + stderr });
     });
+    child.stdin.end(input); // stands in for the hidden prompt (stdin is not a terminal here)
   });
 }
 
@@ -262,4 +263,83 @@ test('script: --check identifies the database by its demo match, to compare with
   const { code, output } = await runScript(['--check'], {});
   assert.equal(code, 0, output);
   assert.match(output, /Demo match here: scheduled, playthrough 1, lastSeq 0/);
+});
+
+test('resetAdminPassword only resets an existing admin', async () => {
+  await setupAdmin(ADMIN);
+  await signupFan({ name: 'Ravi Fan', email: 'ravi@example.com', password: 'fan-pass-1' });
+
+  assert.deepEqual(await resetAdminPassword(ADMIN.email, 'brand-new-pass'), { outcome: 'passwordReset', email: ADMIN.email });
+  assert.equal((await login(ADMIN.email, 'brand-new-pass')).status, 200);
+  assert.equal((await login(ADMIN.email, ADMIN.password)).status, 401);
+
+  assert.equal((await resetAdminPassword('ravi@example.com', 'taken-over-pass')).reason, 'resetNotAdmin');
+  assert.equal((await login('ravi@example.com', 'fan-pass-1')).status, 200);
+  assert.equal((await resetAdminPassword('nobody@example.com', 'whatever-pass')).reason, 'emailNotRegistered');
+  assert.equal(await User.countDocuments(), 2);
+});
+
+test('script: --reset-password sets the hidden-prompt password, ignores ADMIN_PASSWORD and prints no secrets', async () => {
+  await setupAdmin(ADMIN);
+  await ensureDemoMatch();
+  const newPassword = 'typed-at-hidden-prompt-7';
+
+  const { code, output } = await runScript(['--reset-password'], { ADMIN_EMAIL: ADMIN.email, ADMIN_PASSWORD: 'from-dot-env-ignored' }, { input: `${newPassword}\n${newPassword}\n` });
+  assert.equal(code, 0, output);
+  assert.match(output, /Mode: reset an existing admin password \(ADMIN_PASSWORD is ignored\)/);
+  assert.match(output, /Demo match here: scheduled, playthrough 1, lastSeq 0/);
+  assert.match(output, /ADMIN_EMAIL asha\.admin@example\.com: registered as admin/);
+  assert.match(output, /Password reset for admin asha\.admin@example\.com/);
+  assert.doesNotMatch(output, new RegExp(newPassword));
+  assert.doesNotMatch(output, /from-dot-env-ignored/);
+  assert.ok(!output.includes(databaseUri));
+
+  const { status, body } = await login(ADMIN.email, newPassword);
+  assert.equal(status, 200);
+  assert.equal(body.user.role, 'admin');
+  assert.ok(body.token);
+  assert.equal((await login(ADMIN.email, ADMIN.password)).status, 401);
+  assert.equal((await login(ADMIN.email, 'from-dot-env-ignored')).status, 401);
+  assert.equal(await User.countDocuments(), 1);
+});
+
+test('script: --reset-password refuses a fan or an unknown email before asking for a password', async () => {
+  await signupFan({ name: 'Ravi Fan', email: 'ravi@example.com', password: 'fan-pass-1' });
+
+  const fan = await runScript(['--reset-password'], { ADMIN_EMAIL: 'ravi@example.com' }, { input: 'taken-over\ntaken-over\n' });
+  assert.equal(fan.code, 1, fan.output);
+  assert.match(fan.output, /is a fan, not an admin\. Only an admin's password can be reset here\. Nothing was changed\./);
+  const stored = await User.findOne({ email: 'ravi@example.com' }).lean();
+  assert.equal(stored.role, 'fan');
+  assert.equal((await login('ravi@example.com', 'fan-pass-1')).status, 200);
+
+  const unknown = await runScript(['--reset-password'], { ADMIN_EMAIL: 'nobody@example.com' }, { input: 'whatever-1\nwhatever-1\n' });
+  assert.equal(unknown.code, 1, unknown.output);
+  assert.match(unknown.output, /is not registered/);
+  assert.equal(await User.countDocuments(), 1);
+});
+
+test('script: --reset-password changes nothing when the two entries differ or the password is too short', async () => {
+  await setupAdmin(ADMIN);
+
+  const differ = await runScript(['--reset-password'], { ADMIN_EMAIL: ADMIN.email }, { input: 'first-attempt-1\nsecond-attempt-2\n' });
+  assert.equal(differ.code, 1, differ.output);
+  assert.match(differ.output, /The two passwords did not match\. Nothing was changed\./);
+
+  const short = await runScript(['--reset-password'], { ADMIN_EMAIL: ADMIN.email }, { input: '123\n123\n' });
+  assert.equal(short.code, 1, short.output);
+  assert.match(short.output, /password must be at least 6 characters/);
+
+  assert.equal((await login(ADMIN.email, ADMIN.password)).status, 200);
+});
+
+test('script: a --reset-password that npm received is honoured, and it cannot be combined with other options', async () => {
+  await setupAdmin(ADMIN);
+  const viaNpm = await runScript([], { ADMIN_EMAIL: ADMIN.email, npm_config_reset_password: 'true' }, { input: 'via-npm-config-9\nvia-npm-config-9\n' });
+  assert.equal(viaNpm.code, 0, viaNpm.output);
+  assert.equal((await login(ADMIN.email, 'via-npm-config-9')).status, 200);
+
+  const combined = await runScript(['--reset-password', '--check'], { ADMIN_EMAIL: ADMIN.email });
+  assert.equal(combined.code, 1);
+  assert.match(combined.output, /--reset-password cannot be combined with other options/);
 });

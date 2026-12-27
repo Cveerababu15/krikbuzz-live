@@ -1,5 +1,5 @@
 import { User } from '../models/User.js';
-import { createAdminUser } from './authService.js';
+import { createAdminUser, setAdminPassword } from './authService.js';
 
 // Rules behind `npm run create-admin` (scripts/createAdmin.js). The script is
 // the only way to get an admin, and it must never change an account by
@@ -61,4 +61,16 @@ export async function setupAdmin(account, { promoteExisting = false, allowAdditi
     }
     throw error;
   }
+}
+
+// Resets the password of an existing admin only: a fan or an unknown email is
+// refused, and nothing is ever created or promoted. The password must already
+// be validated (validateNewPassword).
+export async function resetAdminPassword(email, password) {
+  const { existingRole } = await inspectAdminSetup(email);
+  if (existingRole !== 'admin') {
+    return { outcome: 'refused', reason: existingRole === 'fan' ? 'resetNotAdmin' : 'emailNotRegistered', email };
+  }
+  const updated = await setAdminPassword(email, password);
+  return updated ? { outcome: 'passwordReset', email } : { outcome: 'refused', reason: 'changedMeanwhile', email };
 }

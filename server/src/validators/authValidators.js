@@ -23,6 +23,28 @@ function collectEmailAndPasswordErrors(body, errors) {
   }
 }
 
+// Length rules for a new password (signup, admin creation, admin password reset).
+function collectPasswordStrengthErrors(password, errors) {
+  if (typeof password === 'string' && password.length > 0) {
+    if (password.length < PASSWORD_MIN_LENGTH) {
+      errors.push(`password must be at least ${PASSWORD_MIN_LENGTH} characters`);
+    } else if (Buffer.byteLength(password, 'utf8') > PASSWORD_MAX_BYTES) {
+      errors.push(`password must be at most ${PASSWORD_MAX_BYTES} bytes`);
+    }
+  }
+}
+
+// For the admin password reset: the same rules as signup.
+export function validateNewPassword(password) {
+  const errors = [];
+  if (typeof password !== 'string' || password.length === 0) errors.push('password is required');
+  collectPasswordStrengthErrors(password, errors);
+  if (errors.length > 0) {
+    throw new ApiError(400, 'Validation failed', errors);
+  }
+  return password;
+}
+
 export function validateSignupBody(body = {}) {
   const errors = [];
 
@@ -33,14 +55,7 @@ export function validateSignupBody(body = {}) {
   }
 
   collectEmailAndPasswordErrors(body, errors);
-
-  if (typeof body.password === 'string' && body.password.length > 0) {
-    if (body.password.length < PASSWORD_MIN_LENGTH) {
-      errors.push(`password must be at least ${PASSWORD_MIN_LENGTH} characters`);
-    } else if (Buffer.byteLength(body.password, 'utf8') > PASSWORD_MAX_BYTES) {
-      errors.push(`password must be at most ${PASSWORD_MAX_BYTES} bytes`);
-    }
-  }
+  collectPasswordStrengthErrors(body.password, errors);
 
   if (errors.length > 0) {
     throw new ApiError(400, 'Validation failed', errors);

@@ -67,3 +67,12 @@ export async function createAdminUser({ name, email, password }) {
   const passwordHash = await bcrypt.hash(password, BCRYPT_SALT_ROUNDS);
   return User.create({ name, email, passwordHash, role: 'admin' });
 }
+
+// Replaces the password of an existing admin, and of nothing else: the update
+// matches only { email, role: 'admin' }. Returns true if an admin was updated.
+// Only used by the admin setup service behind scripts/createAdmin.js.
+export async function setAdminPassword(email, password) {
+  const passwordHash = await bcrypt.hash(password, BCRYPT_SALT_ROUNDS);
+  const result = await User.updateOne({ email, role: 'admin' }, { $set: { passwordHash } });
+  return result.matchedCount === 1;
+}

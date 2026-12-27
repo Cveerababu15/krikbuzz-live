@@ -188,7 +188,7 @@ Every Batch 2 test uses a **fake AI** (`tests/helpers/fakeAi.js`), so the suite 
 
 The middleware is tested on a small test-only Express app, because no contest endpoint uses it yet.
 
-### `tests/adminSetup.test.js` (16 tests)
+### `tests/adminSetup.test.js` (21 tests)
 
 The rules behind `npm run create-admin`, and the real script run as a child process against the in-memory database (without `server/.env`):
 
@@ -199,6 +199,7 @@ The rules behind `npm run create-admin`, and the real script run as a child proc
 | Fans | an existing fan is refused (role, name and password unchanged; the new password doesn't work); `--promote-existing` changes only the role, so the fan logs in with their own password as admin; promoting an unregistered email is refused |
 | Duplicates | a second admin is refused (and listed, masked) unless `--allow-additional-admin` is given |
 | PowerShell regression | a flag npm received because PowerShell dropped the `--` (`npm_config_check`, `npm_config_promote_existing`) is honoured, so a check stays read only even with `ADMIN_PASSWORD` set; also verified by running `npm run create-admin -- --check` in Windows PowerShell against an in-memory database (0 users created) |
+| Password reset | only an existing admin's password changes (a fan and an unknown email are refused before any prompt, unchanged); the new password comes from the prompt (piped in the test), `ADMIN_PASSWORD` is ignored, the old password stops working, login returns a token with role admin; mismatched entries and a too-short password change nothing; never printed; `npm_config_reset_password` honoured; cannot be combined with other options |
 | Settings and database | each run says where `MONGODB_URI` and the `ADMIN_*` values came from (terminal or `.env`) without printing them; `--check` names the demo match (or its absence) so the database can be matched with the live site |
 | Script | creates without `JWT_SECRET`; never prints the password or the connection string; `--check` is read only and masks emails; refusals exit 1 and explain the flag; a weak password, a missing `MONGODB_URI` and an unknown option fail before connecting |
 
