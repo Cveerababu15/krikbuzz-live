@@ -12,6 +12,30 @@
 
 The backend is one Node.js process. Express handles REST requests and the `ws` library handles WebSocket connections on `/ws`. Both share one `http.Server`, so Render only needs to expose one port.
 
+## Data model overview
+
+Nine MongoDB collections (Mongoose models in `server/src/models/`). Full fields and indexes: [DATABASE.md](DATABASE.md).
+
+```
+User ──< Prediction >── Match ──< Ball            (Ball: unique {match, seq}, append-only)
+ │                       │  ├──< Commentary       (one line per ball: unique {match, seq})
+ └──< ChatMessage >──────┘  ├──< OverGate          (one per over: unique {match, cycle, innings, over})
+                            └─── SimulatorLease    (one per match, keyed by its public id)
+RateLimit (one document per user and action, expires with a TTL)
+```
+
+| Collection | Purpose | Key relationships and design choices |
+|---|---|---|
+| `User` | Accounts | `role` is `fan` or `admin`; bcrypt `passwordHash` never returned; the role is read from here on every authenticated request |
+| `Match` | The scoreboard | Teams, status, current `cycle` (playthrough) and innings, per-innings totals and extras, and `lastSeq`; updated in the same transaction as each ball |
+| `Ball` | Every delivery | Belongs to a match; **ordered by `{match, seq}`** (unique, so a seq can never be written twice). Carries its `cycle`, innings, over and the score after it. Clients replay from any `seq` |
+| `Prediction` | A fan's call for one over | Belongs to a **user, match, cycle, innings and over** (unique, so one prediction per fan per over); scored once the over ends |
+| `OverGate` | Prediction locking | One per over; the first delivery of an over closes its gate inside the delivery transaction, so a prediction can never land after the over has started. Expires after 24 h |
+| `ChatMessage` | Fan chat | Belongs to a **match and a user** (the name is copied for display); stored only after moderation |
+| `Commentary` | One line per ball | Associated with a **match and ball `seq`** (unique); records whether the line is AI or template, and lets missing lines be recovered |
+| `RateLimit` | Sliding-window limits | Per user and action (chat, Ask); removed automatically by a TTL index |
+| `SimulatorLease` | Simulator ownership | One per match: owner, fencing token and expiry. Every delivery transaction proves the lease is still held, so two instances can never both bowl |
+
 ## Backend layers
 
 Every feature uses the same layers:

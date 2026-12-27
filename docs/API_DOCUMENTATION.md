@@ -158,6 +158,8 @@ Returns the stored balls of the match whose `seq` is greater than `since`, **one
 
 > **Contract change (B1):** pre-B1 behaviour (no longer current): one request returned every ball after `since`, with no limit, as `{ "balls": [...] }`. Now each request returns at most `limit` balls (default and maximum 500). To get the full history, keep requesting with `since=<nextSince>` while `hasMore` is `true`. Ball fields are unchanged.
 
+> **Extensions to the base contract:** the `limit` query parameter and the `nextSince` and `hasMore` response fields are additions; `since`, the `balls` array and every ball field keep their contract names and meaning. **Difference to be aware of:** a single response holds at most 500 balls, so a client that reads `balls` once (without following `nextSince`) receives at most the first 500 balls after `since`. The frontend follows `nextSince` while `hasMore` is `true`, so it always receives the complete history it asks for.
+
 - **Auth:** none (public)
 - **`since`:** optional, default `0`. A single string of digits, at most `9007199254740991` (`Number.MAX_SAFE_INTEGER`). A value at or beyond the latest seq returns an empty page.
 - **`limit`:** optional, default `500`, maximum `500`. A single string of digits from `1` to `500`.
