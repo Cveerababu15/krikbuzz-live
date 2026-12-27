@@ -387,6 +387,30 @@ Against a **local backend** (the real `server.js` on an in-memory replica set, s
 - **Real Gemini responses** for commentary, chat moderation and Ask: all were tested with a mocked AI only. Calling Gemini uses the owner's quota and needs their go-ahead first.
 - Batch 2 on production (production CORS allows only `http://localhost:5173`, and the production simulator looked idle).
 
+## Continuous integration
+
+`.github/workflows/ci.yml` runs on every pull request and on pushes to `main`, with no secrets:
+
+| Job | Steps |
+|---|---|
+| Backend tests (`server/`) | `npm ci`, `npm test` (in-memory MongoDB 7.0.14, binary cached; fake AI; the 6 live Gemini tests skip without `RUN_LIVE_AI_TESTS`/`GEMINI_API_KEY`) |
+| Frontend (`client/`) | `npm ci`, `npm test`, `npm run lint`, `npm run build` (with the public production URLs) |
+
+The workflow first runs on GitHub when the branch is pushed; locally the same commands pass (see the latest runs above).
+
+## Production checks (2026-12-27, read only unless stated)
+
+Against https://krikbuzz-live-bnul.onrender.com and https://krikbuzz-live-flame-three.vercel.app:
+
+- **Simulator:** every delivery in the database (2,383 at the time) re-checked by a script: seqs contiguous with no duplicates; every `scoreAfter` adds up (runs, wickets, legal balls); over numbers and the legality of wides and no-balls correct; the match summary equals the last ball. Spacing 2.37–2.62 s (average 2.50 s). After a restart the simulator resumed 6 s after startup, in the same playthrough.
+- **WebSocket** (`wss://`): a connection with an old `since` replayed the missed balls at once and then received live balls; after 8–10 s offline a reconnect replayed exactly the missed balls; contiguous, no duplicates; commentary messages arrive on the same socket.
+- **AI commentary:** AI lines present for notable balls (for example 28 AI and 117 template lines in one playthrough), ordered, no duplicates, nothing pending.
+- **Frontend:** the live site updates the scoreboard without reloading and shows "Live updates on" and all seven tabs; deep links load.
+- **Access control:** without a token, `POST /simulate`, `/chat`, `/predictions`, `/ask` and `GET /predictions/me` answer 401; a forged `alg: none` admin token answers 401.
+- **CORS:** the Vercel origin is allowed on every endpoint the app and the admin dashboard use, including the preflight for the authorised `POST /simulate`.
+
+Not yet run in production: the steps that need an account (admin dashboard, fan predictions, chat, Ask). See the walkthrough checklist.
+
 ## Planned test areas
 
 Frontend Batch 3 (polish, code splitting) and deployment checks (Module 11). End-to-end checks run in the desktop app's browser; Playwright was deliberately not added.
