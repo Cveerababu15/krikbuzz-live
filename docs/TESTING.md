@@ -177,7 +177,7 @@ Every Batch 2 test uses a **fake AI** (`tests/helpers/fakeAi.js`), so the suite 
 | `aiLiveFlow.test.js` | 1 | End to end, wired like `server.js`: signup, WebSocket, prediction, chat broadcast; the simulator bowls while one ball's commentary writes fail and the **runtime sweeper recovers it**; every ball arrives once and in order **with exactly one commentary line**; notable lines come from the AI and the rest are templates; **the commentary feed has every seq**; the prediction is settled; **Ask returns the stored scoreboard**; after a simulated restart (a lost line and a stuck claim), **startup reconciliation leaves the feed complete** |
 | `liveGemini.test.js` | 6 (skipped in `npm test`) | Opt-in real Gemini calls through the real services: structured JSON; moderation allow and reject within 3 s; an AI commentary line for a FOUR within 4 s; Ask answer types and fact ids for 4 answerable and 4 refusable questions (opinion, toss, injection, prompt reveal); timeout; unknown model (404) and invalid key (400). Run with `RUN_LIVE_AI_TESTS=true` and `node --env-file=.env`. **Results 2026-12-26:** `gemini-3.6-flash` (first default) 3 of 6 (free-tier 5 requests a minute, 503 high demand, 15–60 s latency). `gemini-3.5-flash-lite`: 6 of 6 with the model overridden; then, as the default, 5 of 6 (one transient Gemini `503` "high demand" on an Ask call) and 6 of 6. See [AI_INTEGRATION.md](AI_INTEGRATION.md#live-verification-against-the-real-api-2026-12-26). |
 
-### `tests/auth.test.js` (21 tests)
+### `tests/auth.test.js` (20 tests)
 
 | Area | What is checked |
 |---|---|
@@ -185,9 +185,23 @@ Every Batch 2 test uses a **fake AI** (`tests/helpers/fakeAi.js`), so the suite 
 | Login | 200 with a token whose `sub` and `role` are correct; wrong password and unknown email give identical 401 bodies; missing password gives 400; `{ "$ne": null }` as email gives 400 |
 | requireAuth | no header, malformed token, token signed with another secret, expired token and deleted user all give 401; a valid token sets `req.user` |
 | requireAdmin | a fan gets 403; an admin gets through; an admin demoted in the database gets 403 even with an old token that still says "admin" |
-| createOrPromoteAdmin | promotes an existing fan without duplicating the account |
 
 The middleware is tested on a small test-only Express app, because no contest endpoint uses it yet.
+
+### `tests/adminSetup.test.js` (21 tests)
+
+The rules behind `npm run create-admin`, and the real script run as a child process against the in-memory database (without `server/.env`):
+
+| Area | What is checked |
+|---|---|
+| Create | a new admin gets a bcrypt hash (not the password) and `role: "admin"`, can log in as admin, and a wrong password gives 401 |
+| No overwrite | an email that is already an admin keeps its name and password when the script runs again with different values |
+| Fans | an existing fan is refused (role, name and password unchanged; the new password doesn't work); `--promote-existing` changes only the role, so the fan logs in with their own password as admin; promoting an unregistered email is refused |
+| Duplicates | a second admin is refused (and listed, masked) unless `--allow-additional-admin` is given |
+| PowerShell regression | a flag npm received because PowerShell dropped the `--` (`npm_config_check`, `npm_config_promote_existing`) is honoured, so a check stays read only even with `ADMIN_PASSWORD` set; also verified by running `npm run create-admin -- --check` in Windows PowerShell against an in-memory database (0 users created) |
+| Password reset | only an existing admin's password changes (a fan and an unknown email are refused before any prompt, unchanged); the new password comes from the prompt (piped in the test), `ADMIN_PASSWORD` is ignored, the old password stops working, login returns a token with role admin; mismatched entries and a too-short password change nothing; never printed; `npm_config_reset_password` honoured; cannot be combined with other options |
+| Settings and database | each run says where `MONGODB_URI` and the `ADMIN_*` values came from (terminal or `.env`) without printing them; `--check` names the demo match (or its absence) so the database can be matched with the live site |
+| Script | creates without `JWT_SECRET`; never prints the password or the connection string; `--check` is read only and masks emails; refusals exit 1 and explain the flag; a weak password, a missing `MONGODB_URI` and an unknown option fail before connecting |
 
 ### `tests/foundation.test.js` (9 tests)
 
@@ -249,7 +263,7 @@ The automated test now simulates the failure with a write that throws inside the
 - WebSocket connections and predictions against Atlas and through Render's proxy (`wss://`).
 - Prediction and delivery timing under load on Atlas: the workload figures above are from the in-memory database.
 - How long simulation stalls on Atlas after a connection drop in the middle of a delivery transaction (see above).
-- `npm run create-admin` against Atlas. Its logic (`createOrPromoteAdmin`) is covered by the tests above.
+- `npm run create-admin` against Atlas. The script and its rules are covered by `tests/adminSetup.test.js` (below).
 
 - **Gemini quota and model in production:** the live tests ran with the development key, which is on the free tier. Production needs a model and quota that fit chat, commentary and Ask (see [AI_INTEGRATION.md](AI_INTEGRATION.md#live-verification-against-the-real-api-2026-12-26)).
 - Chat, commentary and Ask the Match against Atlas and through Render.
@@ -372,6 +386,30 @@ Against a **local backend** (the real `server.js` on an in-memory replica set, s
 - `prefers-reduced-motion` in a real browser (the CSS rules are in place; not emulated).
 - **Real Gemini responses** for commentary, chat moderation and Ask: all were tested with a mocked AI only. Calling Gemini uses the owner's quota and needs their go-ahead first.
 - Batch 2 on production (production CORS allows only `http://localhost:5173`, and the production simulator looked idle).
+
+## Continuous integration
+
+`.github/workflows/ci.yml` runs on every pull request and on pushes to `main`, with no secrets:
+
+| Job | Steps |
+|---|---|
+| Backend tests (`server/`) | `npm ci`, `npm test` (in-memory MongoDB 7.0.14, binary cached; fake AI; the 6 live Gemini tests skip without `RUN_LIVE_AI_TESTS`/`GEMINI_API_KEY`) |
+| Frontend (`client/`) | `npm ci`, `npm test`, `npm run lint`, `npm run build` (with the public production URLs) |
+
+The workflow first runs on GitHub when the branch is pushed; locally the same commands pass (see the latest runs above).
+
+## Production checks (2026-12-27, read only unless stated)
+
+Against https://krikbuzz-live-bnul.onrender.com and https://krikbuzz-live-flame-three.vercel.app:
+
+- **Simulator:** every delivery in the database (2,383 at the time) re-checked by a script: seqs contiguous with no duplicates; every `scoreAfter` adds up (runs, wickets, legal balls); over numbers and the legality of wides and no-balls correct; the match summary equals the last ball. Spacing 2.37–2.62 s (average 2.50 s). After a restart the simulator resumed 6 s after startup, in the same playthrough.
+- **WebSocket** (`wss://`): a connection with an old `since` replayed the missed balls at once and then received live balls; after 8–10 s offline a reconnect replayed exactly the missed balls; contiguous, no duplicates; commentary messages arrive on the same socket.
+- **AI commentary:** AI lines present for notable balls (for example 28 AI and 117 template lines in one playthrough), ordered, no duplicates, nothing pending.
+- **Frontend:** the live site updates the scoreboard without reloading and shows "Live updates on" and all seven tabs; deep links load.
+- **Access control:** without a token, `POST /simulate`, `/chat`, `/predictions`, `/ask` and `GET /predictions/me` answer 401; a forged `alg: none` admin token answers 401.
+- **CORS:** the Vercel origin is allowed on every endpoint the app and the admin dashboard use, including the preflight for the authorised `POST /simulate`.
+
+Not yet run in production: the steps that need an account (admin dashboard, fan predictions, chat, Ask). See the walkthrough checklist.
 
 ## Planned test areas
 

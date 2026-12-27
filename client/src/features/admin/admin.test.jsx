@@ -150,6 +150,38 @@ describe('AdminPage', () => {
     expect(await screen.findByText(/Simulation started on this server/)).toBeInTheDocument();
   });
 
+  it('shows a refused start (for example 403) as an alert and lets the admin try again', async () => {
+    mockEverything();
+    matchesApi.startSimulation.mockRejectedValue({ kind: 'http', status: 403, message: 'Admin access required' });
+    render(
+      <MemoryRouter>
+        <AuthContext.Provider value={authValue({ id: 'a', name: 'Admin', role: 'admin' })}>
+          <AdminPage />
+        </AuthContext.Provider>
+      </MemoryRouter>,
+    );
+    const button = await screen.findByRole('button', { name: /Start \/ resume/ });
+    await userEvent.click(button);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Admin access required');
+    expect(screen.getByRole('button', { name: /Start \/ resume/ })).toBeEnabled();
+    expect(screen.queryByRole('status', { name: /Admin access required/ })).not.toBeInTheDocument();
+  });
+
+  it('shows an error with Retry when the match list fails, and recovers', async () => {
+    mockEverything();
+    matchesApi.listMatches.mockRejectedValueOnce({ kind: 'network', message: "Can't reach the Krikbuzz server." });
+    render(
+      <MemoryRouter>
+        <AuthContext.Provider value={authValue({ id: 'a', name: 'Admin', role: 'admin' })}>
+          <AdminPage />
+        </AuthContext.Provider>
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText("Couldn't load matches")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: /Try again/ }));
+    expect(await screen.findByText('Mumbai Mavericks vs Chennai Chargers')).toBeInTheDocument();
+  });
+
   it('shows a degraded server', async () => {
     mockEverything();
     systemApi.getServerHealth.mockResolvedValue({ status: 'degraded', database: 'disconnected', uptimeSeconds: 10 });

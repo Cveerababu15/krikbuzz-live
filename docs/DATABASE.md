@@ -296,3 +296,31 @@ A row becomes `ready` only through `updateOne({ match, seq, status: "pending" },
 ### Ask the Match reads (`askService.js`)
 
 `countDocuments({ match, cycle })`, then every ball of the current cycle, sorted by seq. Nothing is written except the rate-limit document.
+
+## Storage growth and retention
+
+**Measured** (2026-12-27): the real simulator and template commentary recorded 1,008 deliveries (4 playthroughs) into an in-memory replica set, then `collStats` was read.
+
+| Collection | Average document | Indexes | Growth |
+|---|---|---|---|
+| `balls` | 322 bytes | 3 (`_id`, `{match, seq}` unique, `{match, cycle, innings, over}`) | one per delivery, kept forever |
+| `commentaries` | 248 bytes | 3 (`_id`, `{match, seq}` unique, `{match, status, claimedAt}`) | one per delivery, kept forever |
+| `overgates` | 168 bytes | 3 | one per over, **expires after 24 h** (TTL), so bounded |
+| `matches` | 468 bytes | 3 | one per match |
+| `chatmessages`, `predictions`, `users` | small | see above | grow with fan activity only |
+| `ratelimits` | small | TTL on `expiresAt` | bounded |
+
+**Estimate for continuous simulation** (one ball every 2.5 s = 34,560 a day):
+
+- Document data: 34,560 × (322 + 248) bytes ≈ **20 MB a day**, plus index entries (roughly another 7–10 MB a day before compression).
+- WiredTiger compresses data on disk, so the on-disk growth is lower, but how Atlas counts its quota depends on the plan. Check the plan's limit in the Atlas dashboard; on a 512 MB free tier, continuous simulation would reach the limit in roughly **3–7 weeks**.
+- Production on 2026-12-27 held about 2,400 deliveries (about 1.4 MB of ball and commentary data).
+- **Actual usage:** `npm run admin:check` (read only) prints the database's data, index and on-disk size and the document count of each collection.
+
+**What grows without limit:** `balls` and `commentaries` (every playthrough is kept), and `chatmessages` and `predictions` with use. Old playthroughs are never shown in the UI (the match centre loads only the current cycle), but the **leaderboard sums predictions across all playthroughs**, so deleting old predictions would change it.
+
+**Retention options (not implemented; each needs approval):**
+
+1. **Keep the last N playthroughs** (recommended if storage becomes a problem): a periodic task deletes `balls`, `commentaries` and `chatmessages` of cycles older than the current one minus N. Predictions would be kept (or the leaderboard changed to the current playthrough first, which is an API behaviour change).
+2. **TTL indexes on `createdAt`**: simple, but risky. If the simulator stopped for longer than the TTL, the current playthrough's balls would expire and the scoreboard would no longer match them.
+3. **Do nothing and monitor** with `npm run admin:check`: fine for a competition period, because the database is far from any limit today.

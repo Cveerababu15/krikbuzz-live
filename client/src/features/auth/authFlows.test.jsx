@@ -116,6 +116,32 @@ describe('route protection', () => {
     expect(screen.getByRole('heading', { name: 'Admin page' })).toBeInTheDocument();
   });
 
+  it('sends a signed-out admin from /admin to login, then into the admin page after logging in', async () => {
+    const token = tokenExpiringIn(3600, { role: 'admin' });
+    const api = { loginRequest: vi.fn().mockResolvedValue({ token, user: adminUser }), signupRequest: vi.fn() };
+    renderAt('/admin', { api });
+    expect(await screen.findByRole('heading', { name: 'Log in' })).toBeInTheDocument();
+
+    await userEvent.type(screen.getByLabelText('Email'), 'admin@example.com');
+    await userEvent.type(screen.getByLabelText('Password'), 'admin-pass-1');
+    await userEvent.click(screen.getByRole('button', { name: 'Log in' }));
+
+    expect(await screen.findByRole('heading', { name: 'Admin page' })).toBeInTheDocument();
+    expect(screen.getByTestId('where')).toHaveTextContent('/admin');
+    expect(readSession()).toEqual({ token, user: adminUser });
+  });
+
+  it('shows access denied when a fan logs in from /admin', async () => {
+    const api = { loginRequest: vi.fn().mockResolvedValue({ token: tokenExpiringIn(3600), user: fanUser }), signupRequest: vi.fn() };
+    renderAt('/admin', { api });
+    await userEvent.type(await screen.findByLabelText('Email'), 'asha@example.com');
+    await userEvent.type(screen.getByLabelText('Password'), 'secret123');
+    await userEvent.click(screen.getByRole('button', { name: 'Log in' }));
+
+    expect(await screen.findByRole('heading', { name: 'Access denied' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Admin page' })).not.toBeInTheDocument();
+  });
+
   it('redirects a signed-in user away from login', () => {
     saveSession({ token: tokenExpiringIn(3600), user: fanUser });
     renderAt('/login');

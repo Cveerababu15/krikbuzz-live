@@ -4,6 +4,8 @@ A real-time cricket match centre with AI features: live ball-by-ball scores over
 
 The project has two parts: an Express + MongoDB backend in `server/` (REST API, WebSocket server, ball simulator, Gemini integration) and a React frontend in `client/`. The frontend covers the foundation, themes, accounts, the dashboard, the live match centre, AI commentary, fan chat, predictions, the leaderboard, Ask the Match and an admin dashboard.
 
+**Live:** frontend https://krikbuzz-live-flame-three.vercel.app/ · backend https://krikbuzz-live-bnul.onrender.com/ (health: `/health`)
+
 ## Build status
 
 | Module | Status |
@@ -19,8 +21,8 @@ The project has two parts: an Express + MongoDB backend in `server/` (REST API, 
 | 9. AI commentary and Ask the Match (Gemini) | Done and tested (in-memory database, fake AI; opt-in live Gemini tests passed with a real key) |
 | 10. React frontend, Batch 1 (foundation, themes, auth, dashboard, live match centre, WebSocket live updates) | Done and tested (unit and component tests; live updates and recovery checked in a browser against a local backend) |
 | 10. React frontend, Batch 2 (live event foundation, AI commentary, fan chat, predictions, leaderboard, Ask the Match, admin dashboard) | Done and tested (unit, component and integration tests; a browser walkthrough against local backends with a mocked AI and with no key; no live Gemini calls) |
-| 10. React frontend, Batch 3 (polish) | Not started |
-| 11. Deployment | Backend deployed on Render; frontend not deployed yet (Vercel planned) |
+| 10. Batch 3 (production stabilisation: safe admin tooling, CI, production verification, docs) | In progress |
+| 11. Deployment | Backend on Render, frontend on Vercel, database on MongoDB Atlas; simulator running in production (verified 2026-12-27) |
 
 ## Architecture
 
@@ -122,7 +124,7 @@ The demo simulator does **not** start locally unless `SIMULATOR_ENABLED=true` is
 | `NODE_ENV` | no | `development`, `production` or `test` |
 | `JWT_EXPIRES_IN` | no (`7d`) | Token lifetime |
 | `CLIENT_ORIGIN` | no (`http://localhost:5173`) | Comma-separated frontend origins allowed by CORS |
-| `ADMIN_NAME`, `ADMIN_EMAIL`, `ADMIN_PASSWORD` | for `npm run create-admin` | The only way to create an admin |
+| `ADMIN_NAME`, `ADMIN_EMAIL`, `ADMIN_PASSWORD` | for `npm run create-admin` | The only way to create an admin; it never overwrites an existing account (`-- --check` reports first). See [Creating the admin](docs/BACKEND_GUIDE.md#creating-the-admin) |
 | `GEMINI_API_KEY` | for AI features | Without it chat and Ask answer 503 and commentary uses templates |
 | `GEMINI_MODEL` | no (`gemini-3.5-flash-lite`) | Model with structured-output support |
 | `GEMINI_THINKING_LEVEL` | no | Optional lower-latency setting |
@@ -173,12 +175,16 @@ npm run lint
 npm run build
 ```
 
+GitHub Actions (`.github/workflows/ci.yml`) runs the same checks on every pull request and on `main`: backend `npm ci` + `npm test`; frontend `npm ci`, `npm test`, `npm run lint` and `npm run build`. It uses no secrets, and the live Gemini tests skip themselves.
+
 See [docs/TESTING.md](docs/TESTING.md) for what is covered and the latest results.
 
 ## Deployment overview
 
 - **Backend:** deployed on Render as a Node web service. It needs the backend variables above in Render's environment, including `SIMULATOR_ENABLED=true` and a `CLIENT_ORIGIN` that lists the frontend's origin. `GET /health` is the endpoint meant for Render's health check: it reports 503 when MongoDB is down. Continuous simulation needs an instance that doesn't sleep.
-- **Frontend:** not deployed yet. The plan is Vercel with `client/` as the project root; `client/vercel.json` already sets the build (`npm run build`, output `dist`), SPA rewrites and security headers. Set `VITE_API_BASE_URL` and `VITE_WS_BASE_URL` in the Vercel project, then add the Vercel origin to `CLIENT_ORIGIN` on Render. See [Frontend guide: Deployment](docs/FRONTEND_GUIDE.md#deployment-vercel).
+- **Frontend:** deployed on Vercel. Project settings: **Root Directory `client`**, Framework Preset Vite, and no Build/Output/Install overrides (`client/vercel.json` supplies `npm run build` and `dist`, SPA rewrites and security headers); Node.js 22.x. Environment variables: `VITE_API_BASE_URL=https://krikbuzz-live-bnul.onrender.com/api` and `VITE_WS_BASE_URL=wss://krikbuzz-live-bnul.onrender.com/ws`. The Vercel origin must be in `CLIENT_ORIGIN` on Render. Building from the repository root fails with `vite: command not found` (there is no root `package.json`). See [Frontend guide: Deployment](docs/FRONTEND_GUIDE.md#deployment-vercel).
+- **Admin account:** created with `npm run create-admin` from a local terminal against the production database (check first with `npm run admin:check`; reset a forgotten password with `npm run admin:reset-password`). See [Creating the admin](docs/BACKEND_GUIDE.md#creating-the-admin).
+- **Competition walkthrough:** [docs/WALKTHROUGH.md](docs/WALKTHROUGH.md).
 
 ## Documentation
 
@@ -190,4 +196,5 @@ See [docs/TESTING.md](docs/TESTING.md) for what is covered and the latest result
 - [AI integration](docs/AI_INTEGRATION.md)
 - [Frontend guide](docs/FRONTEND_GUIDE.md)
 - [Testing](docs/TESTING.md)
+- [Competition walkthrough](docs/WALKTHROUGH.md)
 - [My learning notes](docs/MY_LEARNING_NOTES.md)

@@ -254,3 +254,37 @@ POST /api/matches/:id/ask ─ requireAuth ─ askMatchQuestion
 - **Ask is server-written:** the model only routes the question. Every fact ID it picks is checked (it exists, has the right kind and count, comes from one innings where required, names the player the question names), and the sentence is built from stored values with a fixed template. The complete current-cycle history is loaded. If it doesn't add up to the scoreboard, or is over the 1,000-ball safe limit, the question is refused explicitly; history is never truncated.
 
 Details: [AI_INTEGRATION.md](AI_INTEGRATION.md).
+
+## Production deployment
+
+```
+Browser ──HTTPS──> Vercel (static React build, CSP: connect only to the API)
+   │
+   ├──HTTPS /api ──> Render web service (one Node process: Express + ws + simulator)
+   └──WSS   /ws ───>        │
+                            ├── MongoDB Atlas (replica set; database "test")
+                            └── Gemini API (moderation, notable-ball commentary, Ask)
+```
+
+- **One backend instance** does everything: REST, WebSocket fan-out, the simulator, prediction settlement and commentary. The delivery event bus is in-process.
+- **Restarts are safe:** the simulator resumes automatically about 6 s after startup (observed in production), clients reconnect with `since` and receive the missed balls, and the fenced lease stops two instances from bowling during an overlapping deploy.
+- **Free-tier sleep:** a Render free instance stops after a period without HTTP traffic (it stopped for 10 hours overnight on 2026-12-26/27), which pauses the simulator until the next request. Continuous simulation needs an instance that doesn't sleep.
+
+## Scaling: what the current design supports, and what 100,000 users would need
+
+**Today (measured and estimated):** one small instance comfortably serves a demo audience (tens to a few hundred concurrent viewers). Each ball is one ~300-byte WebSocket message per connection every 2.5 s; the heavier costs are the REST reloads after a restart (every client re-reads the match, balls, commentary and chat) and the uncached leaderboard aggregation after each over. **The current single-instance deployment does not support 100,000 concurrent users.**
+
+**To reach 100,000 concurrent viewers:**
+
+| Concern | Today | Needed |
+|---|---|---|
+| WebSocket fan-out | one process holds every socket | several WebSocket instances behind a load balancer (sticky not required: each connection is independent), or a managed pub/sub WebSocket service |
+| Cross-instance events | in-process event bus | Redis pub/sub (or MongoDB change streams) so every instance receives each ball, chat message and commentary line |
+| Simulator | runs inside the web process | a separate worker that holds the lease (the fencing already allows only one bowler) |
+| Reads after reconnect | each client reads from MongoDB | cache the current playthrough's balls and commentary in memory/Redis per instance; CDN-cache public GETs for a few seconds |
+| Leaderboard | aggregated per request | cache it, recomputed once per over after settlement |
+| Writes (chat, predictions) | per-user rate limits in MongoDB | the same limits in Redis; MongoDB scaled up (dedicated cluster) |
+| AI | one Gemini key and quota | a paid quota, a queue with back-pressure, and commentary generated once per ball (already the case) and broadcast |
+| Abuse | per-user limits; no connection caps | per-IP connection caps and auth rate limits at the edge |
+
+The data model already fits this: balls are append-only with a unique `{match, seq}`, clients resume with `since`, and every message carries its seq, so adding instances does not change the protocol or the API.
