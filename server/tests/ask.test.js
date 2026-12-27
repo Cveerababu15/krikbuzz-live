@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { startTestDatabase, stopTestDatabase } from './helpers/testDatabase.js';
 import { createFakeAi } from './helpers/fakeAi.js';
-import { recordScriptedMatch, SECOND_INNINGS } from './helpers/scriptedMatch.js';
+import mongoose from 'mongoose';
+import { recordScriptedMatch, FIRST_INNINGS, SECOND_INNINGS } from './helpers/scriptedMatch.js';
 
 process.env.JWT_SECRET = 'test-secret-only-used-in-tests';
 process.env.JWT_EXPIRES_IN = '1h';
@@ -15,7 +16,8 @@ const { Match } = await import('../src/models/Match.js');
 const { Ball } = await import('../src/models/Ball.js');
 const { User } = await import('../src/models/User.js');
 const { RateLimit } = await import('../src/models/RateLimit.js');
-const { createMatch } = await import('../src/services/matchService.js');
+const { createMatch, startMatch, recordDelivery } = await import('../src/services/matchService.js');
+const { checkHistoryComplete } = await import('../src/services/matchFacts.js');
 const { createAuthToken } = await import('../src/services/authService.js');
 const { AiError } = await import('../src/ai/geminiClient.js');
 const { REFUSAL_TEXT, ANSWER_TYPES, MAX_ANSWER_LENGTH } = await import('../src/services/askService.js');
@@ -301,4 +303,80 @@ test('every rendered answer stays within the length limit', async () => {
   const response = await ask('Mumbai batting?');
   assert.equal(response.body.answered, true);
   assert.ok(response.body.answer.length <= MAX_ANSWER_LENGTH);
+});
+
+// Regression (found in production): Ask reads the scoreboard, then the balls.
+// The simulator can save a ball in between, so the stored balls run one past
+// the scoreboard's lastSeq; that used to be refused as an incomplete history.
+// This recreates that state: a ball stored beyond the match document.
+async function storeBallAfterSnapshot(publicId, { batterRuns = 6 } = {}) {
+  const match = await Match.findOne({ publicId }).lean();
+  const last = await Ball.findOne({ match: match._id, seq: match.lastSeq }).lean();
+  const after = {
+    ...last,
+    _id: new mongoose.Types.ObjectId(),
+    seq: last.seq + 1,
+    ballInOver: Math.min(last.ballInOver + 1, 6),
+    batterRuns,
+    extraType: 'none',
+    extraRuns: 0,
+    totalRuns: batterRuns,
+    isLegal: true,
+    wicket: null,
+    scoreAfter: { ...last.scoreAfter, runs: last.scoreAfter.runs + batterRuns, legalBalls: last.scoreAfter.legalBalls + 1 },
+  };
+  await Ball.collection.insertOne(after); // the match document is deliberately not updated
+  return { match, after };
+}
+
+test('a ball saved after the scoreboard was read is left out, so the history matches the scoreboard', async () => {
+  await recordScriptedMatch('race', { secondInnings: SECOND_INNINGS.slice(0, 2) });
+  const { match, after } = await storeBallAfterSnapshot('race');
+  assert.equal(after.seq, match.lastSeq + 1);
+
+  // The race state is real: the whole cycle no longer agrees with the scoreboard.
+  const everyBall = await Ball.find({ match: match._id, cycle: match.cycle }).sort({ seq: 1 }).lean();
+  assert.ok(checkHistoryComplete(match, everyBall).length > 0);
+
+  answerWith('score', ['inn1.total', 'inn2.total']);
+  const response = await ask('What is the score?', { matchId: 'race' });
+  assert.equal(response.status, 200);
+  assert.equal(response.body.answered, true, JSON.stringify(response.body));
+  // The scoreboard snapshot (11/0 after one legal ball), not 17/0 with the newer six.
+  assert.equal(response.body.answer, 'Mumbai Mavericks 15/1 after 1.0 overs. Chennai Chargers 11/0 after 0.1 overs.');
+  assert.equal(ai.calls.length, 1);
+  assert.ok(!ai.calls[0].parts[0].includes(`"id":"ball.${after.seq}"`), 'the newer ball is not offered as a fact');
+});
+
+test('a ball whose stored figures disagree with the scoreboard is still refused', async () => {
+  await recordScriptedMatch('tampered');
+  const match = await Match.findOne({ publicId: 'tampered' }).lean();
+  await Ball.updateOne({ match: match._id, seq: 2 }, { $inc: { totalRuns: 4, batterRuns: 4 } });
+  answerWith('score', ['inn1.total']);
+  assertRefused(await ask('What is the score?', { matchId: 'tampered' }), 'incomplete_history');
+  assert.equal(ai.calls.length, 0);
+});
+
+test("a missing last ball (the scoreboard's lastSeq) is still detected", async () => {
+  await recordScriptedMatch('truncated');
+  const match = await Match.findOne({ publicId: 'truncated' }).lean();
+  await Ball.deleteOne({ match: match._id, seq: match.lastSeq });
+  answerWith('score', ['inn1.total']);
+  assertRefused(await ask('What is the score?', { matchId: 'truncated' }), 'incomplete_history');
+  assert.equal(ai.calls.length, 0);
+});
+
+test('only the current playthrough is used, even with older playthroughs stored', async () => {
+  await recordScriptedMatch('replay'); // playthrough 1, completed
+  await startMatch('replay'); // playthrough 2
+  for (const delivery of FIRST_INNINGS.slice(0, 3)) await recordDelivery('replay', delivery);
+  await storeBallAfterSnapshot('replay', { batterRuns: 4 });
+  const match = await Match.findOne({ publicId: 'replay' }).lean();
+  assert.equal(match.cycle, 2);
+  assert.ok((await Ball.countDocuments({ match: match._id, cycle: 1 })) > 0);
+
+  answerWith('score', ['inn1.total']);
+  const response = await ask('What is the score?', { matchId: 'replay' });
+  assert.equal(response.body.answered, true, JSON.stringify(response.body));
+  assert.equal(response.body.answer, 'Mumbai Mavericks 6/0 after 0.2 overs.');
 });

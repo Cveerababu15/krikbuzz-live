@@ -190,7 +190,11 @@ export async function askMatchQuestion({ user, publicId, question, ai, logger = 
   await assertWithinRateLimit(ASK_RATE_LIMIT, user._id, 'Too many questions; try again shortly');
   const respond = (fields) => ({ matchId: match.publicId, question, ...fields });
 
-  const filter = { match: match._id, cycle: match.cycle };
+  // The scoreboard was read above; the simulator may save another ball before
+  // the balls are read below. Balls are append-only, so bounding them by the
+  // scoreboard's lastSeq reads exactly the history that scoreboard describes
+  // (the cycle filter still keeps other playthroughs out).
+  const filter = { match: match._id, cycle: match.cycle, seq: { $lte: match.lastSeq } };
   const ballCount = await Ball.countDocuments(filter);
   if (ballCount > MAX_ASK_HISTORY_BALLS) {
     return respond(refusal('history_too_large'));
